@@ -33,15 +33,37 @@ jobs:
     # le filtrage a laissé passer. Le dépôt est public : les runners macOS standard
     # y sont gratuits (seule limite : 5 jobs macOS simultanés). Pour couper macOS sur
     # GitHub, poser la variable de dépôt ARC_MACOS_ON_GITHUB à « false ».
+    #
+    # Sur une poussée vers `main`, il décide aussi s'il faut relancer quoi que ce soit.
+    # Quand la PR était à jour avec `main`, la poussée qui suit son merge a exactement
+    # les fichiers sur lesquels la PR a été testée. Ichnos (github.com/mmornati/ichnos)
+    # demande à GitHub si ce commit est le merge d'une PR dont le dernier commit a le
+    # même arbre git, et sur laquelle le statut « Tests » (qui couvre tous les jobs),
+    # Docker et Documentation ont réussi. Si oui, rien n'est rejoué. Rien n'est stocké,
+    # et au moindre doute ou en cas d'erreur de l'API, tout tourne comme avant.
     name: Plan
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
+      actions: read # les jobs du run de la PR
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       macos: ${{ steps.plan.outputs.macos }}
+      seen: ${{ steps.ichnos.outputs.seen == 'true' }}
     steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - id: ichnos
+        if: github.event_name == 'push'
+        uses: mmornati/ichnos@fe66df97b2d888089b74c23e9c4cfb41bcf5ec80 # main
+        with:
+          passed-in-pull-request: |
+            Tests
+            Docker (tableau de bord)
+            Documentation
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,6 +130,7 @@ jobs:
   tests:
     name: ${{ matrix.os }} · ${{ matrix.label }}
     needs: changes
+    if: needs.changes.outputs.seen != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -145,7 +168,9 @@ jobs:
     # branche, quel que soit le découpage de la matrice ou la présence de macOS. Il
     # couvre TOUS les jobs : publish.yml (:edge) et tag.yml (release) ne regardent
     # que lui. L'application macOS ignorée (aucun fichier sensible à l'OS) compte
-    # comme un succès.
+    # comme un succès. Tous les jobs ignorés comptent aussi comme un succès quand la PR
+    # mergée les a déjà réussis sur exactement ces fichiers (voir `changes`), et
+    # seulement dans ce cas.
     name: Tests
     if: always()
     needs: [changes, tests, docker, docs, macos-app]
@@ -159,8 +184,13 @@ jobs:
           DOCS: ${{ needs.docs.result }}
           MACOS_APP: ${{ needs.macos-app.result }}
           MACOS: ${{ needs.changes.outputs.macos }}
+          SEEN: ${{ needs.changes.outputs.seen }}
         run: |
-          echo "plan=$CHANGES tests=$TESTS docker=$DOCKER docs=$DOCS macos-app=$MACOS_APP macos=$MACOS"
+          echo "plan=$CHANGES tests=$TESTS docker=$DOCKER docs=$DOCS macos-app=$MACOS_APP macos=$MACOS seen=$SEEN"
+          if [ "$CHANGES" = success ] && [ "$SEEN" = true ]; then
+            [ "$TESTS" = skipped ] && [ "$DOCKER" = skipped ] && [ "$DOCS" = skipped ] && [ "$MACOS_APP" = skipped ]
+            exit
+          fi
           [ "$CHANGES" = success ] && [ "$TESTS" = success ] && [ "$DOCKER" = success ] && [ "$DOCS" = success ] \
             && { [ "$MACOS_APP" = success ] || [ "$MACOS_APP" = skipped ]; }
 
@@ -168,6 +198,8 @@ jobs:
     # Le conteneur du tableau de bord : construit, démarré sur un workspace en
     # lecture seule, et interrogé comme le ferait le reverse proxy.
     name: Docker (tableau de bord)
+    needs: changes
+    if: needs.changes.outputs.seen != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -216,6 +248,8 @@ jobs:
 
   docs:
     name: Documentation
+    needs: changes
+    if: needs.changes.outputs.seen != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -230,7 +264,7 @@ jobs:
   macos-app:
     name: Application macOS · compilation et flux de mise à jour
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: needs.changes.outputs.macos == 'true' && needs.changes.outputs.seen != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
