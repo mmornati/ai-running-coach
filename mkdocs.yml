@@ -153,3 +153,7 @@ nav:
   - Dépannage: troubleshooting.md
   - Marques et métriques: marques.md
   - FAQ: faq.md
+
+# Page views, counted without cookies on the author's server (see assets/hit.js).
+extra_javascript:
+  - assets/hit.js
