@@ -176,6 +176,14 @@ class TestPostAndSend(NotifyTestCase):
         self.assertEqual(call["headers"]["Actions"], "view, Ouvrir, https://x.example")
         self.assertEqual(call["headers"]["Authorization"], "Bearer tk_1")
 
+    def test_post_never_uses_the_default_python_user_agent(self):
+        """Cloudflare refuse « Python-urllib » (erreur 1010) devant un ntfy auto-hébergé."""
+        server = self.fake_ntfy()
+        N.post(self.conf(ntfy_url=server.url), "T", "m")
+        agent = server.wait()[0]["headers"]["User-Agent"]
+        self.assertEqual(agent, N.USER_AGENT)
+        self.assertNotIn("Python-urllib", agent)
+
     def test_post_without_topic_or_with_invalid_url(self):
         with self.assertRaisesRegex(N.NotifyError, "ntfy_topic manquant"):
             N.post(self.conf(ntfy_topic=""), "T", "m")
