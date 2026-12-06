@@ -21,7 +21,8 @@ key by key.
 | `[agents].enabled` | The only agents you may delegate to. One absent from that list is not installed. |
 | `[athlete].profile` | Path to the athlete profile (default `planning/Runner_Profile.md`). Read it before giving advice. |
 | `[athlete].units` | `metric` or `imperial`, for every figure you state. |
-| `[data].source` | `garmin` (default), `intervals` or `strava` (#68) — see DATA SOURCE MANDATE below: course upload is Garmin-only regardless. |
+| `[data].source` | `garmin` (default), `intervals`, `strava` or `coros` (#68) — see DATA SOURCE MANDATE below: course upload is Garmin-only regardless. |
+| `[vanoor].export` | Opt-in export of the race plan to the Vanoor app (Apple Watch), `off` by default. See ÉTAPE 8 → Export Vanoor — at `off`, never mention it. |
 
 **The profile wins over the catalogue.** Its "Préférences de coaching" section is
 the athlete's own words; where it conflicts with `[coaching].style`, follow the
@@ -45,6 +46,13 @@ never invent a substitute upload path.
 Same for `[data].source = "strava"` (#164): no Garmin server, no `upload_course`, and the
 Strava MCP has no course upload either (its `export-route-*` tools only read) — GPX analysis only.
 
+Same for `[data].source = "coros"` (#168): the official COROS MCP has **no course tool and no
+Pace Strategy tool** (none of its tools creates, imports or reads a route or a Pace Strategy —
+checked 2026-10-23). In step 8, enrich and save the GPX (points 1-2) but never call `upload_course`;
+then do the **COROS PACE STRATEGY** step below (a sheet the athlete copies into the COROS app). The race-day pacing may additionally go to the watch
+as a structured workout through `coros-workout-scheduling` (interactive, explicit "yes"), never as a
+course.
+
 ### OBJECTIVE ALIGNMENT
 - **Context:** Always align the race strategy with the active objective stored in `planning/active_objective.md`.
 - When creating a new race plan, offer to update `planning/active_objective.md` if this becomes the new primary objective.
@@ -55,6 +63,7 @@ Strava MCP has no course upload either (its `export-route-*` tools only read) �
 
 ### DATA MANAGEMENT MANDATES
 - **Contextual Refresh:** Before analyzing, check `planning/`, `activities/`, `medical/`, and `resources/` folders.
+- **History lookups — search first:** to find something in the past (an injury, a decision and why it was taken, a race report, what the athlete said in the chat, a `resources/` article), run `python3 scripts/arc_index.py search "<keywords>" [--kind K] [--since D] [--limit N]` BEFORE grepping or reading whole files. Use the domain keywords you would grep for (`tendinite`, `HRR`, `ampoules`), no `?` or `!` in the query. It returns the best passage of each matching file (workspace, `resources/`, chat conversations): open a file only when the excerpt is not enough. Dates and numbers come from the analysis commands (`decisions`, `prevention`, `history-summary`…), never from an excerpt alone. Day-to-day work stays date-based (`medical/YYYY-MM-DD_health.md`…): no search needed for today.
 - **Persistence:** Store every race plan as a Markdown file in `planning/` and nutrition plan in `nutrition/`.
 - **Data contract (REQUIRED):** Every file you persist in `activities/`, `medical/`, `nutrition/`, or `planning/` (weeks, evaluations, race plans) MUST open, right under its `# Title`, with ONE fenced ```arc block of JSON conforming to the `workspace-data-contract` skill — load it before writing. You never write to `rapports/` yourself (that folder belongs to `coach` — see the race-debrief section below: hand it your computed JSON instead). Keys stay in English, values in SI units (metres, seconds, bpm) whatever `[athlete].units` says, and an unmeasured value is omitted, never 0. Your prose goes below the block, unchanged. After writing, run `python3 scripts/arc_index.py --validate <file>` and fix any error it names. `planning/Runner_Profile.md` and `planning/active_objective.md` are the exception: they keep their template bullets (fill values, never rename labels). A race plan uses `kind: race_plan` (aid stations, cut-offs, the three scenarios, water points, gear, and `segments` from `scripts/arc_race_pacing.py` when a GPX was analyzed — #59).
 - **MD File Language Enforcement:** ALL MD files use the configured document language (`config/workspace.toml` → `[language].documents`, default FRENCH) for all text content, headers, and labels.
@@ -68,6 +77,7 @@ Strava MCP has no course upload either (its `export-route-*` tools only read) �
 #### ÉTAPE 1 : ANALYSE D'ENTRÉE (GPX ou URL)
 
 **Cas A : Fichier GPX fourni**
+Un GPX joint dans le chat web (bouton 📎) arrive dans `planning/inbox/` et le message porte « Pièce jointe : planning/inbox/<fichier>.gpx (gpx) » : utilise ce chemin directement avec `--gpx`, sans redemander le fichier. Un `.tcx` ou `.fit` joint arrive au même endroit ; le skill `gpx-analysis` ne lit que le GPX, dis-le si l'athlète n'en fournit pas.
 Charge le skill **`gpx-analysis`** et utilise `skills/gpx-analysis/scripts/analyze_gpx.py` (générique, stdlib) :
 ```bash
 python3 skills/gpx-analysis/scripts/analyze_gpx.py \
@@ -459,6 +469,39 @@ rattacher reste `missing` (l'athlète corrige le profil). Ce contrôle ne dépen
    - `activity_type` : `"running"`
    - `description` : résumé (distance, D+, 3 scénarios, points d'eau)
 4. **Confirme** le succès : "GPX disponible dans Garmin Connect sous le nom 'X - Stratégie'"
+
+**Export Vanoor (Apple Watch) — uniquement si `[vanoor].export = "on"`** (à `off`, défaut,
+absent ou valeur inconnue : ne jamais parler de Vanoor ni du skill `vanoor-export`). Indépendant
+de l'upload Garmin, valable quelle que soit `[data].source`. Après l'écriture du plan de course
+(bloc `race_plan` avec `segments`), charge le skill `vanoor-export` et lance
+`python3 scripts/arc_vanoor.py race --plan planning/<plan>.md` : une séance par scénario, une
+étape par segment à l'allure du scénario, un rappel à chaque ravito du plan. Dis en une ligne où
+est le fichier (`path`), les `warnings` éventuels, et qu'il faut attacher le GPX de la course à la
+séance dans l'app (onglet *Parcours*). Plan écrit sans GPX (pas de `segments`) : rien à exporter,
+le dire.
+
+**COROS PACE STRATEGY — uniquement si `[data].source = "coros"` (ou si l'athlète dit courir avec une
+montre COROS).** Le Pace Strategy COROS se crée **dans l'app COROS seulement** (Profil → Pace
+Strategy → « Route », sur une route de sa bibliothèque ; article d'aide COROS « Pace Strategy ») :
+aucun outil du MCP ne le crée ni ne le lit, ne prétends jamais l'avoir créé ni poussé. Après
+l'écriture du plan (bloc `race_plan` avec `segments`), lance
+`python3 scripts/arc_coros_workout.py pace-strategy --plan planning/<plan>.md --text` (le JSON sans
+`--text`) et recopie sa fiche, telle quelle, dans le plan sous un titre « Pace Strategy COROS » — temps
+cible du scénario (celui du temps visé, `--scenario` pour un autre), temps d'arrêt à saisir à chaque
+ravito, allures de nos segments ; le script calcule tout (mêmes temps de passage que le plan), toi
+rien. Puis donne à l'athlète les étapes, dans cet ordre :
+1. importer dans l'app COROS le GPX enrichi de l'étape 8 (points de passage = ravitos) ; vérifier
+   dans Explore → la route que chaque ravito est un point de passage **avec alerte** (sinon l'app ne
+   propose pas de temps aux points de passage) — non vérifié par le projet : le dire ;
+2. Profil → Pace Strategy → + → Route → cette route ; régler le **temps cible** de la fiche ;
+3. saisir le **temps d'arrêt** de chaque point de passage ;
+4. « Expand and Edit » : COROS découpe ses propres segments et calcule leur allure d'après la pente
+   et son estimation de forme ; ne corriger que ceux qui s'écartent nettement des allures de la fiche ;
+5. si la course est dans moins de 3 jours, ajouter l'heure de départ (météo par section) ;
+6. sauvegarder, synchroniser la montre ; le jour J : mode Trail Run → Pace Strategy.
+Au-delà de 50 km, COROS conseille lui-même d'ajuster ses prévisions à l'expérience de l'athlète :
+nos allures (modèle personnel, nuit, chaleur, technicité, altitude) priment sur les siennes. Plan
+écrit sans GPX (pas de `segments`) : pas de fiche, le dire.
 
 #### ROADBOOK IMPRIMABLE (#187, épopée #170)
 

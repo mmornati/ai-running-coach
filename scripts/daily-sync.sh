@@ -14,7 +14,7 @@
 #   scripts/daily-sync.sh              # exécution (appelée par cron/launchd)
 #   scripts/daily-sync.sh --dry-run    # affiche la commande sans l'exécuter
 #   scripts/daily-sync.sh --runner copilot   # ou claude|codex|opencode|gemini|cursor
-#   scripts/daily-sync.sh --trigger activity:123,morning   # passé par garmin_watch.py
+#   scripts/daily-sync.sh --trigger activity:123,morning   # passé par watch.py
 #
 # Configuration : section [sync] de config/workspace.toml (runner, model, base_url,
 # api_key_env, daily_budget_eur, lookback_days) et [notifications] (voir
@@ -31,6 +31,9 @@ if [[ "${ARC_ENGINE_LOCKED:-}" != "1" ]]; then
 fi
 # shellcheck source=lib/sync_tools.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/sync_tools.sh"
+# Chemin ABSOLU exporté : le runner (ou un script qu'il lance) peut faire un `cd`, et un ARC_WORKSPACE relatif
+# désignerait alors un autre dossier pour le verrou que pour lib/config.sh.
+ARC_WORKSPACE="$(cd "$ARC_WORKSPACE" 2>/dev/null && pwd || printf '%s' "$ARC_WORKSPACE")"
 
 DRY_RUN=0
 RUNNER=""
@@ -63,6 +66,9 @@ NOTIFY=(python3 "$ARC_ENGINE_ROOT/scripts/arc_notify.py" send)
 # (arc_update_check.py --hook) se tait en headless ; la notification dédiée
 # (check_update_notice) s'en charge.
 export ARC_HEADLESS=1
+# Le runner peut lancer `python3 scripts/*` : verrouillé sur CE workspace (#127), un `--workspace <autre>`
+# (dossier d'un autre membre du foyer) est refusé par coach_setup.workspace_root et lib/config.sh.
+export ARC_WORKSPACE ARC_LOCK_WORKSPACE=1
 
 # Mode API / modèle (#chat) : [sync].api_key_env non vide = clé lue dans llm.env
 # (jamais dans le TOML). model : requis pour opencode, optionnel pour claude API.
@@ -70,20 +76,94 @@ SYNC_MODEL="$(toml_get sync model "")"
 SYNC_BASE_URL="$(toml_get sync base_url "")"
 API_KEY_ENV="$(toml_get sync api_key_env "")"
 DAILY_BUDGET_EUR="$(toml_get sync daily_budget_eur 0.5)"
+# Abonnement ChatGPT / GitHub Copilot (#266) : [sync].opencode_data_dir = magasin d'authentification
+# OpenCode dédié au coach (le même que [chat].opencode_data_dir, voir scripts/arc_llm.py). Vide =
+# comportement historique (magasin global d'OpenCode, rien de ci-dessous ne s'active).
+OC_DATA_DIR="$(toml_get sync opencode_data_dir "")"
+OC_DATA_DIR="${OC_DATA_DIR/#\~/$HOME}"
+# Chemin relatif : résolu UNE fois depuis le workspace (comme le chat), jamais depuis le cwd du moment.
+[[ -z "$OC_DATA_DIR" || "$OC_DATA_DIR" == /* ]] || OC_DATA_DIR="$ARC_WORKSPACE/$OC_DATA_DIR"
+# Attente du verrou du magasin quand le chat l'utilise (tour ChatGPT en cours), en secondes.
+STORE_LOCK_WAIT_S=300
+SUBSCRIPTION_ID=""      # chatgpt | copilot | "" (voir detect_subscription)
+LOCK_MARKER=""          # fichier créé par `arc_llm.py with-lock` quand le verrou n'a pas été pris
+SUBSCRIPTION_LABEL=""
 USD_EUR_RATE="$(toml_get chat usd_eur_rate 0.92)"
 LLM_ENV_FILE="${ARC_LLM_ENV:-$HOME/.config/ai-running-coach/llm.env}"
 SPEND_FILE="$LOG_DIR/.sync-spend-$(date +%F)"
 # Variables « NOM=valeur » réservées au process du runner (voir load_llm_env).
 RUNNER_ENV=()
+# Abonnement : runner opencode, magasin dédié posé, aucune clé API ni URL de base, et un modèle
+# openai/… (ChatGPT) ou github-copilot/… (Copilot). Le coût rapporté par OpenCode n'est alors PAS une
+# facture (ChatGPT : 0 ; Copilot : pseudo-USD tiré des crédits du forfait, non vérifié) : jamais compté
+# contre le plafond quotidien en euros.
+detect_subscription() {
+    SUBSCRIPTION_ID=""
+    SUBSCRIPTION_LABEL=""
+    [[ "$RUNNER" == "opencode" && -n "$OC_DATA_DIR" && -z "$API_KEY_ENV" && -z "$SYNC_BASE_URL" ]] || return 0
+    case "${SYNC_MODEL%%/*}" in
+        openai) SUBSCRIPTION_ID="chatgpt"; SUBSCRIPTION_LABEL="ChatGPT" ;;
+        github-copilot) SUBSCRIPTION_ID="copilot"; SUBSCRIPTION_LABEL="GitHub Copilot" ;;
+    esac
+    return 0
+}
+# Passe unique, À LA DEMANDE (ARC_SYNC_USE_CHAT_PROVIDER=1, posée par le bouton « Synchroniser maintenant » de
+# l'application quand la synchronisation automatique n'est pas sur l'abonnement) : cette exécution
+# SURVEILLÉE utilise l'abonnement du chat ([chat].opencode_data_dir + modèle du chat → runner opencode,
+# modèle de sync du catalogue, même magasin, même verrou). Jamais posée par cron/launchd/watch, rien
+# n'est écrit dans la configuration ; sans abonnement dans [chat], elle est sans effet.
+if [[ "${ARC_SYNC_USE_CHAT_PROVIDER:-}" == "1" ]]; then
+    _chat_dir="$(toml_get chat opencode_data_dir "")"
+    _chat_dir="${_chat_dir/#\~/$HOME}"
+    [[ -z "$_chat_dir" || "$_chat_dir" == /* ]] || _chat_dir="$ARC_WORKSPACE/$_chat_dir"
+    _chat_model="$(toml_get chat model "")"
+    _chat_key="$(toml_get chat api_key_env "")"
+    _chat_base="$(toml_get chat base_url "")"
+    _plan_model=""
+    if [[ -n "$_chat_dir" && -z "$_chat_key" && -z "$_chat_base" ]]; then
+        _plan_model="$(python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import arc_llm
+entry = arc_llm.subscription_entry(sys.argv[2], "x")
+print(entry["sync_model"] if entry else "")' "$ARC_ENGINE_ROOT/scripts" "$_chat_model" 2>/dev/null || true)"
+    fi
+    if [[ -n "$_plan_model" ]]; then
+        RUNNER="opencode"
+        SYNC_MODEL="$_plan_model"
+        SYNC_BASE_URL=""
+        API_KEY_ENV=""
+        OC_DATA_DIR="$_chat_dir"
+    fi
+    unset _chat_dir _chat_model _chat_key _chat_base _plan_model
+fi
+detect_subscription
+
+# Jeton d'abonnement présent dans le magasin du coach ? (présence seulement, jamais la valeur)
+# Commande de reconnexion à afficher : `--data-dir` seulement si le magasin n'est pas celui par défaut.
+subscription_login_hint() {
+    local cmd="python3 scripts/arc_llm.py login $SUBSCRIPTION_ID"
+    if [[ "${OC_DATA_DIR%/}" != "${HOME%/}/.local/share/ai-running-coach/opencode" ]]; then
+        cmd+=" --data-dir $(printf '%q' "$OC_DATA_DIR")"
+    fi
+    printf '%s' "$cmd"
+}
+
+subscription_auth_ok() {
+    [[ -n "$SUBSCRIPTION_ID" ]] || return 0
+    python3 "$ARC_ENGINE_ROOT/scripts/arc_llm.py" auth-status "$SUBSCRIPTION_ID" --data-dir "$OC_DATA_DIR" >/dev/null 2>&1
+}
+
 # Format de sortie du runner : text | claude-json | opencode-json (voir build_command).
 OUTPUT_KIND="text"
 OC_CONFIG_FILE="$ARC_WORKSPACE/.arc/sync/opencode.json"
 GEMINI_CONFIG_FILE="$ARC_WORKSPACE/.arc/sync/gemini-system.json"
 
-# Déclencheurs détectés par scripts/garmin_watch.py (#watch) : un indice pour
+# Déclencheurs détectés par scripts/watch.py (#watch) : un indice pour
 # l'agent (quoi récupérer en priorité), jamais une restriction — les dates
 # manquantes de la fenêtre restent récupérées. Format fermé : il finit dans un prompt.
-if [[ -n "$TRIGGER" && ! "$TRIGGER" =~ ^(morning|activity:[0-9]+)(,(morning|activity:[0-9]+))*$ ]]; then
+# COROS (#168) : l'identifiant est le `coros_activity_id` du contrat (« c » + LabelId).
+if [[ -n "$TRIGGER" && ! "$TRIGGER" =~ ^(morning|activity:c?[0-9]+)(,(morning|activity:c?[0-9]+))*$ ]]; then
     die "Déclencheur invalide : « $TRIGGER » (attendu : morning, activity:<id>, séparés par des virgules)."
 fi
 SYNC_ARGS="lookback_days=$LOOKBACK"
@@ -102,6 +182,7 @@ SOURCE="$(toml_get data source garmin)"
 HEALTH_SOURCE="$(toml_get health source primary | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 HEALTH_OW=0
 SYNC_DENY_GARMIN_HEALTH=0
+SYNC_DENY_COROS_HEALTH=0
 if [[ "$HEALTH_SOURCE" == "openwearables" ]]; then
     HEALTH_OW=1
     # « Une seule source santé par jour » IMPOSÉE, pas seulement demandée : avec une santé Open Wearables
@@ -109,6 +190,8 @@ if [[ "$HEALTH_SOURCE" == "openwearables" ]]; then
     # (scripts/lib/sync_tools.sh : SYNC_GARMIN_HEALTH_TOOLS). Avec intervals.icu on ne refuse RIEN :
     # icu_get_wellness_for_date sert aussi à la phase du cycle ; la règle passe alors par le prompt.
     [[ "$SOURCE" != "garmin" ]] || SYNC_DENY_GARMIN_HEALTH=1
+    # COROS (#168) : même règle, outils santé COROS (SYNC_COROS_HEALTH_TOOLS).
+    [[ "$SOURCE" != "coros" ]] || SYNC_DENY_COROS_HEALTH=1
 fi
 # Durcissement du run non surveillé : une consigne injectée dans une donnée synchronisée
 # (nom d'activité, description d'événement, fichier tiré par `git pull`) ne doit pas pouvoir
@@ -119,7 +202,32 @@ fi
 #     (une règle `Edit(…)` couvre tous les outils d'écriture de fichiers, Write compris).
 PYTHON_TOOLS="Bash(python3 scripts/*),Bash(python3 skills/*)"
 PROTECTED_PATHS="Edit(scripts/**),Edit(skills/**),Edit(local/skills/**),Edit(local/agents/**),Edit(.claude/**),Edit(.mcp.json)"
-if [[ "$SOURCE" == "strava" ]]; then
+#   - Scripts du moteur qui exécutent une commande ou écrivent un fichier quelconque
+#     (`arc_llm.py with-lock`, sous-commandes d'écriture de `coach_config.py`, installation) :
+#     refusés par leur nom ici, et par eux-mêmes sous ARC_LLM_SANDBOX (posé sur la commande du
+#     runner, voir run_sync) quelle que soit l'écriture du chemin. `arc_coros_auth.py` n'a que
+#     le refus intégré (login sous ARC_HEADLESS, logout sous ARC_LLM_SANDBOX).
+#   - `..` dans une commande Python : `python3 scripts/../activities/x.py` correspond au motif
+#     `scripts/*` alors que le modèle peut écrire dans activities/.
+PROTECTED_PATHS+=",Bash(python3 *..*)"
+for _script in arc_llm coach_config coach_setup; do
+    PROTECTED_PATHS+=",Bash(python3 scripts/${_script}.py*)"
+done
+if [[ "$SOURCE" == "coros" ]]; then
+    # Source COROS (#168) : relais du MCP officiel (nom « coros », scripts/arc_coros_mcp.py,
+    # install.sh --source coros). Lecture seule à deux niveaux : le relais refuse lui-même toute
+    # écriture (ARC_HEADLESS, COROS_READ_ONLY), et ses 7 outils d'écriture sont retirés par leur nom
+    # (liste partagée : scripts/lib/sync_tools.sh). Pas de leanproxy (garmin uniquement).
+    CLAUDE_TOOLS="mcp__coros,Agent,Task,Skill,Read,Write,Edit,Glob,Grep,$PYTHON_TOOLS"
+    CLAUDE_DISALLOWED=""
+    for _tool in $(sync_write_tools coros) $(sync_health_denied_tools coros); do
+        CLAUDE_DISALLOWED+="mcp__coros__${_tool},"
+    done
+    CLAUDE_DISALLOWED+="$PROTECTED_PATHS"
+    SOURCE_LABEL="COROS"
+    MCP_SERVER_NAME="coros"
+    AUTH_CMD_HINT="python3 scripts/arc_coros_auth.py login (session interactive, navigateur ; --device sans navigateur)"
+elif [[ "$SOURCE" == "strava" ]]; then
     # Source Strava (#164) : serveur MCP communautaire r-huijts/strava-mcp (nom « strava »,
     # install.sh --source strava). Lecture seule : on autorise tout le serveur, puis on retire
     # explicitement les trois outils qui agissent — `connect-strava` (ouvre un navigateur et un
@@ -153,7 +261,10 @@ elif [[ "$SOURCE" == "intervals" ]]; then
     CLAUDE_DISALLOWED+="$PROTECTED_PATHS"
     SOURCE_LABEL="Intervals.icu"
     MCP_SERVER_NAME="intervals"
-    AUTH_CMD_HINT="(cd \"$HOME/.config/ai-running-coach/intervals-icu-mcp\" && intervals-icu-mcp-auth)"
+    # Identifiants DU workspace (./install.sh --intervals-dir, #127), sinon le dossier historique.
+    _icu_dir="$(python3 "$ARC_ENGINE_ROOT/scripts/arc_credentials.py" intervals-dir --workspace "$ARC_WORKSPACE" 2>/dev/null || true)"
+    AUTH_CMD_HINT="(cd \"${_icu_dir:-$HOME/.config/ai-running-coach/intervals-icu-mcp}\" && intervals-icu-mcp-auth)"
+    unset _icu_dir
 else
     # Outils autorisés en mode non interactif : serveur MCP garmin (tous ses outils),
     # délégation au coach (Agent/Task), skills, lecture/écriture des MD, scripts
@@ -190,12 +301,27 @@ else
     SOURCE_LABEL="Garmin"
     MCP_SERVER_NAME="garmin"
     AUTH_CMD_HINT="uv run garmin-mcp-auth"
+    # Dossier de jetons propre au workspace (./install.sh --garmin-tokens, #127) : l'indice le nomme.
+    _gm_dir="$(python3 "$ARC_ENGINE_ROOT/scripts/arc_credentials.py" garmin-tokens-mcp --workspace "$ARC_WORKSPACE" 2>/dev/null || true)"
+    [[ -z "$_gm_dir" ]] || AUTH_CMD_HINT="uv run garmin-mcp-auth --token-path \"$_gm_dir\""
+    unset _gm_dir
 fi
 if [[ "$HEALTH_OW" -eq 1 ]]; then
     # #220 : l'agent n'a jamais à lire la clé d'API Open Wearables (seul le script la lit).
     _ow_key="$(toml_get health.openwearables api_key_file "$HOME/.config/ai-running-coach/openwearables.key")"
     CLAUDE_DISALLOWED+=",Read(${_ow_key/#\~/$HOME})"
     unset _ow_key
+fi
+# Montre COROS (`./install.sh --coros`) : le relais `coros` est déclaré à côté de la source. Il
+# refuse lui-même toute écriture ici (ARC_HEADLESS, exporté plus haut) ; on refuse en plus ses
+# outils d'écriture par leur nom, pour chaque exécuteur (seconde barrière).
+COROS_RELAY=0
+[[ "$(toml_get coros mcp off | tr -d '[:space:]')" == "relay" ]] && COROS_RELAY=1
+export COROS_READ_ONLY=1
+if [[ "$COROS_RELAY" -eq 1 && "$SOURCE" != "coros" ]]; then
+    for _tool in $(sync_write_tools coros); do
+        CLAUDE_DISALLOWED+=",mcp__coros__${_tool}"
+    done
 fi
 # En mode -p, un serveur MCP déclaré dans .mcp.json (portée projet) n'est chargé
 # que s'il a été approuvé interactivement ; on le passe explicitement.
@@ -249,7 +375,7 @@ load_llm_env() {
 # jamais de séance : c'est le coach, sur demande). Nommage OpenCode d'un outil
 # MCP : <serveur>_<outil> (# À VÉRIFIER sur un run réel avec un serveur MCP).
 OC_CONFIG_PY='
-import json, sys
+import json, os, sys
 
 model, base_url, api_key_env, mcp_path = sys.argv[1:5]
 denied_health = sys.argv[5].split() if len(sys.argv) > 5 else []
@@ -258,7 +384,8 @@ denied_health = sys.argv[5].split() if len(sys.argv) > 5 else []
 # prefixe ne les couvrent pas tous (icu_ en tete, noms a tirets de Strava).
 named_writes = {"garmin": sys.argv[6].split() if len(sys.argv) > 6 else [],
                 "intervals": sys.argv[7].split() if len(sys.argv) > 7 else [],
-                "strava": sys.argv[8].split() if len(sys.argv) > 8 else []}
+                "strava": sys.argv[8].split() if len(sys.argv) > 8 else [],
+                "coros": os.environ.get("ARC_SYNC_COROS_WRITES", "").split()}
 provider_id, _, model_id = model.partition("/")
 provider = {}
 if base_url:
@@ -298,11 +425,15 @@ for name, spec in servers.items():
         permission["%s_icu_%s*" % (name, prefix)] = "deny"
     low = name.lower()
     kind = "garmin" if low == "garmin" else "intervals" if low.startswith("intervals") \
-        else "strava" if low.startswith("strava") else ""
+        else "strava" if low.startswith("strava") else "coros" if low == "coros" else ""
+    if kind == "coros":
+        # Relais COROS : lecture seule imposée au serveur lui-même (en plus des refus nommés).
+        env["COROS_READ_ONLY"] = "1"
+        mcp[name]["environment"] = env
     for tool in named_writes.get(kind, []):
         permission["%s_%s" % (name, tool)] = "deny"
-    if name.lower() == "garmin":
-        # Santé lue chez Open Wearables (#220) : les outils santé Garmin sont refusés explicitement.
+    if kind in ("garmin", "coros"):
+        # Santé lue chez Open Wearables (#220) : les outils santé de la source sont refusés explicitement.
         for tool in denied_health:
             permission["%s_%s" % (name, tool)] = "deny"
     if name.lower().startswith("strava"):
@@ -321,6 +452,9 @@ permission.update({
     "external_directory": "deny", "task": "allow", "skill": "allow",
 })
 config = {"$schema": "https://opencode.ai/config.json", "permission": permission}
+if len(sys.argv) > 9 and sys.argv[9] == "subscription":
+    # Abonnement ChatGPT/Copilot : pas d instantanes de fichiers (cle `snapshot` du schema OpenCode 1.18.35).
+    config["snapshot"] = False
 if model:
     config["model"] = model
 if provider:
@@ -331,11 +465,12 @@ print(json.dumps(config, ensure_ascii=False, indent=2))
 '
 
 opencode_config_json() {
-    python3 -c "$OC_CONFIG_PY" "$SYNC_MODEL" "$SYNC_BASE_URL" "$API_KEY_ENV" "$MCP_CONFIG" \
+    ARC_SYNC_COROS_WRITES="$(sync_write_tools coros | tr '\n' ' ')" python3 -c "$OC_CONFIG_PY" "$SYNC_MODEL" "$SYNC_BASE_URL" "$API_KEY_ENV" "$MCP_CONFIG" \
         "$(sync_health_denied_tools "$SOURCE" | tr '\n' ' ')" \
         "$(sync_write_tools garmin | tr '\n' ' ')" \
         "$(sync_write_tools intervals | tr '\n' ' ')" \
-        "$(sync_write_tools strava | tr '\n' ' ')"
+        "$(sync_write_tools strava | tr '\n' ' ')" \
+        "${SUBSCRIPTION_ID:+subscription}"
 }
 
 # Configuration de sécurité propre au run Gemini. Le fichier est chargé comme
@@ -395,6 +530,7 @@ gemini_config_json() {
 # Les refus santé Garmin (#220) se vérifient À PART (cursor_denies_health) : leur absence avertit, sans bloquer.
 cursor_denies_writes() { cursor_denies_list "$(sync_write_tools "$SOURCE" | tr '\n' ' ')"; }
 cursor_denies_health() { cursor_denies_list "$(sync_health_denied_tools "$SOURCE" | tr '\n' ' ')"; }
+cursor_denies_coros() { CURSOR_DENY_SERVER=coros cursor_denies_list "$(sync_write_tools coros | tr '\n' ' ')"; }
 cursor_denies_list() {
     # shellcheck disable=SC2086  # un nom d'outil par mot (aucun ne contient d'espace)
     python3 -c '
@@ -406,7 +542,7 @@ except (OSError, ValueError, AttributeError):
     sys.exit(1)
 missing = [t for t in sys.argv[3:] if f"Mcp({server}:{t})" not in deny]
 sys.exit(1 if missing else 0)
-' "$ARC_WORKSPACE/.cursor/cli.json" "$MCP_SERVER_NAME" $1
+' "$ARC_WORKSPACE/.cursor/cli.json" "${CURSOR_DENY_SERVER:-$MCP_SERVER_NAME}" $1
 }
 
 # ---------------------------------------------------------------------------
@@ -488,6 +624,7 @@ runner_output() { python3 -c "$RUNNER_OUTPUT_PY" "$1" "$OUTPUT_KIND"; }
 # sans coût rapporté (claude/codex par abonnement) : jamais de plafond.
 budget_enforced() {
     [[ "$OUTPUT_KIND" != "text" ]] || return 1
+    [[ -z "$SUBSCRIPTION_ID" ]] || return 1   # forfait : aucun plafond en euros (#266)
     awk -v b="$DAILY_BUDGET_EUR" 'BEGIN { exit !(b + 0 > 0) }'
 }
 
@@ -504,10 +641,24 @@ over_budget() {
 
 record_spend() {
     local cost_usd="$1"
+    if [[ -n "$SUBSCRIPTION_ID" ]]; then
+        # Forfait : le coût rapporté n'est pas une facture, il n'entre dans aucun cumul.
+        log "Run inclus dans votre forfait $SUBSCRIPTION_LABEL (coût rapporté ignoré)."
+        return 0
+    fi
     [[ "$cost_usd" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 0
     awk -v s="$(spent_today_eur)" -v c="$cost_usd" -v r="$USD_EUR_RATE" \
         'BEGIN { printf "%.4f\n", s + c * r }' > "$SPEND_FILE"
     log "Coût du run : ${cost_usd} USD — cumul du jour : $(spent_today_eur) EUR (plafond $DAILY_BUDGET_EUR EUR)"
+}
+
+# Runner claude sur ABONNEMENT (sans clé) arrêté par la limite du forfait. Texte réel observé
+# le 2026-10-18 dans le journal de sync (Claude Code 2.1.283, code 1) : « You've hit your weekly limit ·
+# resets 3pm (Europe/Paris) » (sortie standard ou d'erreur : l'appelant passe la sortie ET la fin du
+# journal du run). Le motif couvre aussi les limites de session (même tournure).
+claude_plan_limit_hit() {
+    [[ "$RUNNER" == "claude" && -z "$API_KEY_ENV" ]] || return 1
+    grep -qiE "hit your .*limit" <<<"$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -519,20 +670,68 @@ record_spend() {
 # par detect_auth_failure. Un texte d'erreur qui nomme Garmin/Intervals est
 # écarté ici. Motifs à VÉRIFIER contre des échecs réels (# À VÉRIFIER) : 401,
 # « invalid api key », « user not found » (clé) ; 402, « credits », « payment
-# required », « credit balance » (solde). PROVIDER_FAILURE : auth | credits | "".
+# required », « credit balance » (solde). PROVIDER_FAILURE : auth | credits | quota
+# | plan | reconnect | privacy | upstream | free_quota | free_rate | "". Essai gratuit OpenRouter
+# (#267) : privacy (404 « ZDR violation » / « data policy » : réglage de confidentialité
+# OpenRouter qui exclut tous les fournisseurs du modèle, gratuit ou payant), free_quota
+# (429 journalier, modèle « …:free »), free_rate (429 par minute ou fournisseur amont, ou 429 sans motif :
+# le quota exact n'est pas dans le texte) — motifs « per-day » / « per-min » = APPROXIMATION du
+# projet, le corps exact d'un 429 gratuit n'étant pas documenté (arc_llm.py, classify_openrouter_free_error).
+# upstream : fournisseur du modèle OpenRouter saturé (503 / provider_overloaded), gratuit ou payant —
+# distinct du quota, le prochain passage réessaie (arc_llm.py, is_provider_overloaded).
 PROVIDER_FAILURE=""
 detect_provider_failure() {
     local err="$1"
     PROVIDER_FAILURE=""
     [[ -n "$err" ]] || return 1
-    if printf '%s' "$err" | grep -qiE 'garmin|intervals|strava|open ?wearables'; then
+    if grep -qiE 'garmin|intervals|strava|coros|open ?wearables' <<<"$err"; then
         return 1
     fi
-    if printf '%s' "$err" | grep -qiE '(^|[^0-9])402([^0-9]|$)|insufficient (credits|funds)|payment required|credit balance|requires more credits|out of credits'; then
+    if [[ -n "$SUBSCRIPTION_ID" ]]; then
+        # Motifs tirés du code d'OpenCode v1.18.35 (provider/error.ts, plugin/openai/codex.ts) ;
+        # corps exacts d'une limite de forfait et des 401/403 Copilot NON vérifiés sur un vrai compte.
+        if grep -qiE 'usage_not_included|upgrade to plus' <<<"$err"; then
+            PROVIDER_FAILURE="plan"; return 0
+        fi
+        if grep -qiE 'insufficient_quota|quota exceeded|usage limit|usage_limit_reached|rate limit|too many requests|(^|[^0-9])429([^0-9]|$)' <<<"$err"; then
+            PROVIDER_FAILURE="quota"; return 0
+        fi
+        if grep -qiE 'token refresh failed|(^|[^0-9])40[13]([^0-9]|$)|unauthorized|forbidden|not connected|provider not found|token may be missing' <<<"$err"; then
+            PROVIDER_FAILURE="reconnect"; return 0
+        fi
+    fi
+    if [[ "$SYNC_MODEL" == openrouter/* ]]; then
+        if grep -qiE '(^|[^a-z])zdr([^a-z]|$)|zero data retention|data policy' <<<"$err"; then
+            PROVIDER_FAILURE="privacy"; return 0
+        fi
+        # Fournisseur amont saturé (503, `error_type: provider_overloaded`, mesuré le 2026-10-15 sur le
+        # modèle gratuit par défaut : HTTP 200 dont le flux porte {"code": 503, …}) : ni quota ni clé.
+        if grep -qiE 'provider_overloaded|overloaded|"code" *: *503([^0-9]|$)|(^|[^0-9])503([^0-9]|$)' <<<"$err"; then
+            PROVIDER_FAILURE="upstream"; return 0
+        fi
+        if [[ "$SYNC_MODEL" == *:free ]] \
+            && grep -qiE '(^|[^0-9])429([^0-9]|$)|rate limit|too many requests|rate-limited|free-models-per' <<<"$err"; then
+            # Jetons explicites d'abord (un 429 « par minute » peut citer « per day » dans son texte
+            # d'incitation), génériques ensuite — minute avant jour.
+            if grep -qiE 'free-models-per-min' <<<"$err"; then
+                PROVIDER_FAILURE="free_rate"
+            elif grep -qiE 'free-models-per-day' <<<"$err"; then
+                PROVIDER_FAILURE="free_quota"
+            elif grep -qiE 'per[ -]?min' <<<"$err"; then
+                PROVIDER_FAILURE="free_rate"
+            elif grep -qiE 'per[ -]?day' <<<"$err"; then
+                PROVIDER_FAILURE="free_quota"
+            else
+                PROVIDER_FAILURE="free_rate"
+            fi
+            return 0
+        fi
+    fi
+    if grep -qiE '(^|[^0-9])402([^0-9]|$)|insufficient (credits|funds)|payment required|credit balance|requires more credits|out of credits' <<<"$err"; then
         PROVIDER_FAILURE="credits"
         return 0
     fi
-    if printf '%s' "$err" | grep -qiE '(^|[^0-9])401([^0-9]|$)|invalid (x-)?api[ _-]?key|incorrect api key|user not found|authentication[_ ]error|unauthorized|no auth'; then
+    if grep -qiE '(^|[^0-9])401([^0-9]|$)|invalid (x-)?api[ _-]?key|incorrect api key|user not found|authentication[_ ]error|unauthorized|no auth' <<<"$err"; then
         PROVIDER_FAILURE="auth"
         return 0
     fi
@@ -540,6 +739,10 @@ detect_provider_failure() {
 }
 
 provider_label() {
+    if [[ -n "$SUBSCRIPTION_ID" ]]; then
+        printf '%s' "$SUBSCRIPTION_LABEL"
+        return 0
+    fi
     if [[ "$RUNNER" == "opencode" && -n "$SYNC_MODEL" ]]; then
         local p="${SYNC_MODEL%%/*}"
         printf '%s' "${p:-fournisseur LLM}"
@@ -599,7 +802,12 @@ build_command() {
             local _tool
             for _tool in $(sync_deny_tools "$SOURCE"); do
                 CMD+=("--deny-tool=$MCP_SERVER_NAME($_tool)")
-            done ;;
+            done
+            if [[ "$COROS_RELAY" -eq 1 && "$SOURCE" != "coros" ]]; then
+                for _tool in $(sync_write_tools coros); do
+                    CMD+=("--deny-tool=coros($_tool)")
+                done
+            fi ;;
         opencode)
             have opencode || [[ "$DRY_RUN" -eq 1 ]] || die "opencode introuvable — installez OpenCode : curl -fsSL https://opencode.ai/v2/install | bash"
             if [[ -n "$SYNC_MODEL" && "$SYNC_MODEL" != */* ]]; then
@@ -624,8 +832,10 @@ build_command() {
             # pas les serveurs MCP du projet.
             cursor_denies_writes || [[ "$DRY_RUN" -eq 1 ]] \
                 || die "Cursor : .cursor/cli.json ne refuse pas les outils d'écriture $SOURCE_LABEL — relancez ./install.sh (ou l'installation guidée) avant la synchronisation."
-            if [[ "$SYNC_DENY_GARMIN_HEALTH" -eq 1 ]] && ! cursor_denies_health && [[ "$DRY_RUN" -ne 1 ]]; then
-                warn "Cursor : .cursor/cli.json ne refuse pas les outils santé Garmin (santé lue chez Open Wearables) — seule la consigne du skill l'impose ; relancez ./install.sh."
+            [[ "$COROS_RELAY" -eq 0 ]] || cursor_denies_coros || [[ "$DRY_RUN" -eq 1 ]] \
+                || die "Cursor : .cursor/cli.json ne refuse pas les outils d'écriture COROS — relancez ./install.sh --coros avant la synchronisation."
+            if [[ "$SYNC_DENY_GARMIN_HEALTH" -eq 1 || "$SYNC_DENY_COROS_HEALTH" -eq 1 ]] && ! cursor_denies_health && [[ "$DRY_RUN" -ne 1 ]]; then
+                warn "Cursor : .cursor/cli.json ne refuse pas les outils santé $SOURCE_LABEL (santé lue chez Open Wearables) — seule la consigne du skill l'impose ; relancez ./install.sh."
             fi
             CMD=(cursor-agent -p --force --approve-mcps --trust --output-format text "$(skill_prompt)") ;;
         *) die "Exécuteur inconnu : $RUNNER (claude|codex|copilot|opencode|gemini|cursor)" ;;
@@ -847,7 +1057,9 @@ except Exception:
 }
 
 check_token_alert() {
-    # Garmin uniquement (#68, #164) : intervals-icu-mcp et Strava n'ont pas d'échéance de token lisible ici
+    # Garmin uniquement (#68, #164, #168) : intervals-icu-mcp, Strava et COROS n'ont pas d'échéance de token lisible ici
+    # (COROS : le relais renouvelle seul son jeton de 30 jours, rotation du jeton de rafraîchissement ;
+    # un refus remonte par detect_auth_failure)
     # comparable (clé API + ID athlète, pas d'OAuth à durée limitée) —
     # `coach_doctor.py --check garmin_token` n'a d'ailleurs aucun sens à lire
     # ici pour cette source. Skip explicite, jamais une fausse alerte Garmin.
@@ -858,7 +1070,9 @@ check_token_alert() {
     provider="$(toml_get notifications provider none)"
     [[ "$provider" != "none" ]] || return 0
 
-    local doctor_cmd=(python3 "$ARC_ENGINE_ROOT/scripts/coach_doctor.py"
+    # Appel de confiance de daily-sync lui-même (pas du runner) : hors verrou, le dossier de jetons suit
+    # toute la précédence (GARMINTOKENS de l'environnement du cron compris).
+    local doctor_cmd=(env -u ARC_LOCK_WORKSPACE python3 "$ARC_ENGINE_ROOT/scripts/coach_doctor.py"
                        --check garmin_token --json --workspace "$ARC_WORKSPACE")
     local timeout_bin="" doctor_json rc=0
     if have timeout; then
@@ -925,7 +1139,7 @@ print(check.get("expires_at") or "")
     # Liste vide (après filtrage, ou `token_alert_days = []` explicite) : aucun
     # seuil configuré -> aucune alerte d'expiration, quelle que soit l'échéance.
     [[ -n "$thresholds_asc" ]] || return 0
-    smallest_threshold="$(printf '%s\n' "$thresholds_asc" | head -n1)"
+    smallest_threshold="$(head -n1 <<<"$thresholds_asc")"
 
     local tier="" t
     for t in $thresholds_asc; do
@@ -1007,7 +1221,13 @@ detect_auth_failure() {
     AUTH_FAILURE_LINE=""
     # Dernier run : à partir de son en-tête (« runner= »), pas du pied « fin code= » qui le clôt.
     run_log="$(awk '/^===== .* runner=/{buf=""} {buf = buf $0 ORS} END{printf "%s", buf}' "$LOG_FILE" 2>/dev/null)"
-    if [[ "$SOURCE" == "strava" ]]; then
+    if [[ "$SOURCE" == "coros" ]]; then
+        # Textes réels du relais du projet (scripts/arc_coros_auth.py, CorosAuthError, relayés par
+        # scripts/arc_coros_mcp.py en « COROS : … ») : connexion absente, jeton de rafraîchissement
+        # absent ou refusé, jeton refusé par le MCP.
+        raw_pattern='coros non connect|pas de jeton de rafra.{1,2}chissement|jeton refus.{1,2} par coros|rafra.{1,2}chissement refus.{1,2} par coros'
+        erreur_pattern='^ERREUR.*(arc_coros_auth|jetons? coros|coros.*(expir|invalid|refus|non connect)|401)'
+    elif [[ "$SOURCE" == "strava" ]]; then
         # Textes réels du serveur r-huijts/strava-mcp (src/stravaClient.ts, commit épinglé par
         # install.sh) : « Failed to refresh Strava access token » et « Missing refresh
         # credentials. Please connect your Strava account first… » ; « Request failed with status
@@ -1024,7 +1244,7 @@ detect_auth_failure() {
         raw_pattern='garminconnectauthenticationerror|401 client error: unauthorized for url: https://connect(api)?\.garmin\.com|error retrieving [a-z ]+ data: authentication failed'
         erreur_pattern='^ERREUR.*(garmin-mcp-auth|tokens? garmin (expir|invalid|refus)|401)'
     fi
-    if printf '%s' "$run_log" | grep -qiE "$raw_pattern"; then
+    if grep -qiE "$raw_pattern" <<<"$run_log"; then
         AUTH_FAILURE_KIND="raw"
         return 0
     fi
@@ -1091,7 +1311,7 @@ try:
 except (OSError, ValueError, AttributeError):
     sys.exit(1)
 # Serveur direct : « garmin » ou tout nom commençant par « intervals » (Intervals_icu, intervals-icu…), sans tenir compte de la casse.
-direct = [n for n in servers if n.lower() == "garmin" or n.lower().startswith(("intervals", "strava"))]
+direct = [n for n in servers if n.lower() in ("garmin", "coros") or n.lower().startswith(("intervals", "strava"))]
 sys.exit(0 if "leanproxy" in servers and not direct else 1)
 ' "$config"
 }
@@ -1130,7 +1350,7 @@ main() {
         for arg in "${CMD[@]}"; do
             if [[ "$arg" == *$'\n'* ]]; then shown+=("<prompt : ${#arg} caractères>"); else shown+=("$arg"); fi
         done
-        printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} cd $ARC_WORKSPACE && ${shown[*]}" | head -c 4000; echo
+        head -c 4000 <<<"${C_YELLOW}[dry-run]${C_RESET} cd $ARC_WORKSPACE && ${shown[*]}"; echo
         if [[ -n "$API_KEY_ENV" ]]; then
             # Le NOM de la variable seulement — jamais sa valeur.
             if [[ "$key_missing" -eq 0 ]]; then
@@ -1142,6 +1362,13 @@ main() {
         if [[ "$RUNNER" == "opencode" ]]; then
             printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} OPENCODE_CONFIG=$OC_CONFIG_FILE, contenu :"
             opencode_config_json
+        fi
+        if [[ -n "$SUBSCRIPTION_ID" ]]; then
+            printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} abonnement $SUBSCRIPTION_LABEL : XDG_DATA_HOME=$OC_DATA_DIR (magasin du coach), aucun plafond en euros"
+            [[ "$SUBSCRIPTION_ID" != "chatgpt" ]] \
+                || printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} exécution sous le verrou du magasin (arc_llm.py with-lock, attente max ${STORE_LOCK_WAIT_S} s)"
+            subscription_auth_ok \
+                || warn "$SUBSCRIPTION_LABEL non connecté dans $OC_DATA_DIR — la synchronisation échouerait : $(subscription_login_hint)"
         fi
         if [[ "$RUNNER" == "gemini" ]]; then
             printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} GEMINI_CLI_SYSTEM_SETTINGS_PATH=$GEMINI_CONFIG_FILE, contenu :"
@@ -1170,6 +1397,15 @@ main() {
         exit 1
     fi
 
+    # Abonnement ChatGPT / Copilot : jamais de connexion ni de navigateur en headless. Un jeton absent
+    # est une notification claire, pas une tentative de login.
+    if ! subscription_auth_ok; then
+        err "$SUBSCRIPTION_LABEL non connecté ($OC_DATA_DIR) — synchronisation abandonnée."
+        notify "🔑 Sync $SOURCE_LABEL — reconnectez $SUBSCRIPTION_LABEL" 5 "key,warning" \
+            "Aucune connexion $SUBSCRIPTION_LABEL dans le magasin du coach. Reconnectez-vous dans un terminal : $(subscription_login_hint). La synchronisation ne lance jamais de connexion toute seule."
+        exit 1
+    fi
+
     # Plafond quotidien : seulement pour un runner qui rapporte son coût. Dépassé,
     # on ne lance rien (exit 0 : ce n'est pas une panne) et on prévient UNE fois
     # par jour, pour qu'un mode watch ne spamme pas.
@@ -1192,11 +1428,27 @@ main() {
         echo "===== $(date '+%F %T') — runner=$RUNNER lookback=$LOOKBACK trigger=${TRIGGER:-planifié} ====="
     } >> "$LOG_FILE"
     cd "$ARC_WORKSPACE"
-    local exec_cmd=("${CMD[@]}") raw_output provider_error="" run_marker="$LOG_DIR/.sync-run-start"
+    # ARC_LLM_SANDBOX : posé au plus près du runner (à l'intérieur de with-lock), il fait refuser
+    # aux scripts du moteur leurs sous-commandes dangereuses quand c'est le modèle qui les appelle.
+    local exec_cmd=(env ARC_LLM_SANDBOX=1 "${CMD[@]}") raw_output provider_error="" run_marker="$LOG_DIR/.sync-run-start"
     if [[ "$RUNNER" == "opencode" ]]; then
         mkdir -p "$(dirname "$OC_CONFIG_FILE")"
         opencode_config_json > "$OC_CONFIG_FILE"
         exec_cmd=(env "OPENCODE_CONFIG=$OC_CONFIG_FILE" "${exec_cmd[@]}")
+        if [[ -n "$SUBSCRIPTION_ID" ]]; then
+            # Magasin d'authentification dédié (mode 700), partagé avec le chat. ChatGPT rafraîchit son
+            # jeton en réécrivant auth.json sans verrou : on sérialise avec le chat (arc_llm.py).
+            mkdir -p "$OC_DATA_DIR" && chmod 700 "$OC_DATA_DIR"
+            # auth.json partagé (XDG_DATA_HOME), mais base de sessions propre à la sync (OPENCODE_DB,
+            # chemin absolu) : jamais le chat et la sync sur la même base SQLite.
+            exec_cmd=(env "XDG_DATA_HOME=$OC_DATA_DIR" "OPENCODE_DB=$ARC_WORKSPACE/.arc/sync/opencode.db" "${exec_cmd[@]}")
+            if [[ "$SUBSCRIPTION_ID" == "chatgpt" ]]; then
+                # Le fichier-signal dit « verrou non pris » sans ambiguïté avec un code 75 de la commande.
+                LOCK_MARKER="$LOG_DIR/.sync-lock-timeout"
+                exec_cmd=(python3 "$ARC_ENGINE_ROOT/scripts/arc_llm.py" with-lock --data-dir "$OC_DATA_DIR"
+                          --timeout "$STORE_LOCK_WAIT_S" --marker "$LOCK_MARKER" -- "${exec_cmd[@]}")
+            fi
+        fi
     fi
     if [[ "$RUNNER" == "gemini" ]]; then
         mkdir -p "$(dirname "$GEMINI_CONFIG_FILE")"
@@ -1208,8 +1460,26 @@ main() {
         exec_cmd=(env "${RUNNER_ENV[@]}" "${exec_cmd[@]}")
     fi
     : > "$run_marker"
+    [[ -z "$LOCK_MARKER" ]] || rm -f "$LOCK_MARKER"
     raw_output="$("${exec_cmd[@]}" 2>>"$LOG_FILE")" || rc=$?
     restrict_garmin_tokens || true
+    if [[ -n "$LOCK_MARKER" && -e "$LOCK_MARKER" ]]; then
+        # with-lock : le chat tient le magasin (un tour en cours). Rien n'a été lancé : ce n'est pas un
+        # échec (pied de run à code 0, vue « Synchro » inchangée) et le prochain passage réessaie.
+        rm -f "$LOCK_MARKER"
+        echo "Synchronisation reportée : le chat utilise la connexion ChatGPT." >> "$LOG_FILE"
+        echo "===== $(date '+%F %T') — fin code=0 durée=$((SECONDS - run_started))s =====" >> "$LOG_FILE"
+        warn "Le chat utilise la connexion ChatGPT — synchronisation reportée au prochain passage."
+        # Une notification par jour au plus (comme le budget) : le mode watch repasserait sinon en boucle.
+        local postponed_marker
+        postponed_marker="$LOG_DIR/.sync-postponed-notified-$(date +%F)"
+        if [[ ! -e "$postponed_marker" ]]; then
+            notify "⏳ Sync $SOURCE_LABEL reportée" 3 "hourglass" \
+                "Le chat du coach utilisait la connexion ChatGPT pendant plus de $((STORE_LOCK_WAIT_S / 60)) min : la synchronisation de ce passage n'a pas été lancée et sera retentée au prochain."
+            : > "$postponed_marker"
+        fi
+        exit 0
+    fi
     if [[ "$OUTPUT_KIND" == "text" ]]; then
         output="$raw_output"
         printf '%s\n' "$output" >> "$LOG_FILE"
@@ -1233,7 +1503,36 @@ main() {
             # comme un problème Garmin, et sans lecture du journal pour un 401.
             local plabel
             plabel="$(provider_label)"
-            if [[ "$PROVIDER_FAILURE" == "credits" ]]; then
+            if [[ "$PROVIDER_FAILURE" == "reconnect" ]]; then
+                notify "🔑 Sync $SOURCE_LABEL — reconnectez $plabel" 5 "key,warning" \
+                    "Synchronisation interrompue : la connexion $plabel est expirée ou refusée. Reconnectez-vous dans un terminal : $(subscription_login_hint). Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
+            elif [[ "$PROVIDER_FAILURE" == "plan" ]]; then
+                notify "🔑 Sync $SOURCE_LABEL — forfait $plabel insuffisant" 5 "key,warning" \
+                    "Synchronisation interrompue : votre offre $plabel n'inclut pas cet usage (usage_not_included) — ChatGPT Plus ou Pro est nécessaire, l'offre Free n'est pas acceptée. Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
+            elif [[ "$PROVIDER_FAILURE" == "quota" ]]; then
+                notify "⏳ Sync $SOURCE_LABEL — limites du forfait $plabel atteintes" 4 "hourglass,warning" \
+                    "Synchronisation interrompue : les limites de votre forfait $plabel sont atteintes. Elles se renouvellent d'elles-mêmes ; le prochain passage réessaiera. Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
+            elif [[ "$PROVIDER_FAILURE" == "free_quota" ]]; then
+                notify "⏳ Sync $SOURCE_LABEL — quota gratuit du jour atteint" 4 "hourglass,warning" \
+                    "Synchronisation interrompue : le quota des modèles gratuits $plabel est atteint (50 requêtes par jour sans achat de crédits, 1 000 après 10 \$). Le compteur suit le jour UTC ; le prochain passage réessaiera. Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
+            elif [[ "$PROVIDER_FAILURE" == "upstream" ]]; then
+                local upstream_what="le fournisseur du modèle $SYNC_MODEL ($plabel) est saturé (503)"
+                if [[ "$SYNC_MODEL" == *:free ]]; then
+                    upstream_what="le fournisseur du modèle gratuit $SYNC_MODEL ($plabel) est saturé (503, limite côté fournisseur, pas votre quota)"
+                fi
+                notify "⏳ Sync $SOURCE_LABEL — fournisseur du modèle saturé" 3 "hourglass" \
+                    "Synchronisation interrompue : $upstream_what. Le prochain passage réessaiera ; si cela dure, choisissez un autre modèle ([sync].model). Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
+            elif [[ "$PROVIDER_FAILURE" == "free_rate" ]]; then
+                notify "⏳ Sync $SOURCE_LABEL — modèle gratuit saturé" 3 "hourglass" \
+                    "Synchronisation interrompue : limite momentanée du modèle gratuit $plabel (20 requêtes par minute, ou fournisseur saturé ; peut aussi être le quota du jour). Le prochain passage réessaiera. Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
+            elif [[ "$PROVIDER_FAILURE" == "privacy" ]]; then
+                local privacy_hint="Choisissez un autre modèle ([sync].model) ou ajustez vos réglages sur openrouter.ai/settings/privacy."
+                if [[ "$SYNC_MODEL" == *:free ]]; then
+                    privacy_hint="Refuser les fournisseurs qui s'entraînent sur vos données rend le modèle gratuit par défaut (NVIDIA) inutilisable : choisissez un autre modèle gratuit (Gemma 4, non testé) ou un modèle payant ([sync].model), ou ajustez vos réglages sur openrouter.ai/settings/privacy."
+                fi
+                notify "🔒 Sync $SOURCE_LABEL — réglage de confidentialité $plabel incompatible" 5 "lock,warning" \
+                    "Synchronisation interrompue : votre réglage de confidentialité $plabel (entraînement / rétention / ZDR) exclut tous les fournisseurs du modèle choisi (erreur 404). $privacy_hint Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
+            elif [[ "$PROVIDER_FAILURE" == "credits" ]]; then
                 notify "💳 Sync $SOURCE_LABEL — crédits $plabel épuisés" 5 "moneybag,warning" \
                     "Synchronisation interrompue : le fournisseur LLM ($plabel) refuse la requête faute de crédits (402). Rechargez le compte. Ce n'est pas un problème $SOURCE_LABEL. Voir logs/sync-$(date +%F).log."
             else
@@ -1258,6 +1557,16 @@ main() {
                 # l'agent) — on relaie sa ligne telle quelle plutôt que d'affirmer « 401 ».
                 notify "🔑 Authentification $SOURCE_LABEL — action requise" 5 "key,warning" \
                     "Synchronisation interrompue — ${AUTH_FAILURE_LINE#ERREUR : } Voir logs/sync-$(date +%F).log."
+            fi
+        elif claude_plan_limit_hit "$output"$'\n'"$(tail -n 20 "$LOG_FILE" 2>/dev/null)"; then
+            # Abonnement Claude à sa limite (« You've hit your weekly limit · resets … ») : pas une
+            # panne, et le mode watch repasserait en boucle — une notification par jour au plus.
+            local limit_marker
+            limit_marker="$LOG_DIR/.sync-plan-limit-notified-$(date +%F)"
+            if [[ ! -e "$limit_marker" ]]; then
+                notify "⏳ Sync $SOURCE_LABEL — limite de l'abonnement Claude atteinte" 4 "hourglass,warning" \
+                    "$( { printf '%s\n' "$output"; tail -n 20 "$LOG_FILE"; } 2>/dev/null | grep -m1 -iE 'hit your .*limit' | cut -c1-160) — le passage suivant réessaie. Pour ne plus dépendre du forfait : python3 scripts/arc_llm.py sync anthropic (clé API facturée au jeton, voir docs/choisir-son-ia.md)."
+                : > "$limit_marker"
             fi
         else
             notify "❌ Sync $SOURCE_LABEL échouée" 4 "warning" "Exécuteur $RUNNER, code $rc. Voir logs/sync-$(date +%F).log sur la machine coach."
@@ -1285,12 +1594,12 @@ main() {
     if detect_auth_failure; then
         title="🔑 Authentification $SOURCE_LABEL refusée"; priority=5; tags="key,warning"
         # N'ajoute la commande que si l'agent (ERREUR du skill) ne l'a pas déjà écrite.
-        if ! printf '%s' "$resume" | grep -qiF "$AUTH_CMD_HINT"; then
+        if ! grep -qiF "$AUTH_CMD_HINT" <<<"$resume"; then
             resume="$resume — renouvelez avec : $AUTH_CMD_HINT"
         fi
-    elif printf '%s' "$resume" | grep -qi '^ERREUR'; then
+    elif grep -qi '^ERREUR' <<<"$resume"; then
         title="⚠️ Sync $SOURCE_LABEL"; priority=4; tags="warning"
-    elif printf '%s' "$resume" | grep -qi '^À jour'; then
+    elif grep -qi '^À jour' <<<"$resume"; then
         title="Sync $SOURCE_LABEL — à jour"; priority=2; tags="running"
     fi
     # Une ligne « Pourquoi : » (#56) signale un ajustement (garde-fou r5…) : la
@@ -1298,7 +1607,7 @@ main() {
     # part par ailleurs sur un « À jour » (priorité 2 par défaut) — mais ne
     # descend jamais une priorité déjà plus grave (401, ERREUR, à 4 ou 5).
     # Motif accordé avec `enforce_resume_cap` (NBSP-safe sous `LC_ALL=C`).
-    if printf '%s' "$resume" | grep -qE '^Pourquoi[^:]{0,4}:' && [[ "$priority" -lt 4 ]]; then
+    if grep -qE '^Pourquoi[^:]{0,4}:' <<<"$resume" && [[ "$priority" -lt 4 ]]; then
         priority=4
         tags="running,warning"
     fi

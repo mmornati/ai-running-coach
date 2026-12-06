@@ -125,9 +125,10 @@ def post(conf: dict, title: str, message: str, priority: str = "3", tags: str = 
         headers["Actions"] = _header(actions)
     if conf.get("ntfy_token_file"):
         headers["Authorization"] = f"Bearer {read_token(conf['ntfy_token_file'])}"
-    request = urllib.request.Request(topic_url(conf), data=message.encode("utf-8"),
-                                     headers=headers, method="POST")
     try:
+        # `Request` refuse déjà une URL sans schéma (ValueError) : dans le try, comme l'envoi.
+        request = urllib.request.Request(topic_url(conf), data=message.encode("utf-8"),
+                                         headers=headers, method="POST")
         with urllib.request.urlopen(request, timeout=timeout):
             pass
     except ValueError as exc:                      # URL invalide

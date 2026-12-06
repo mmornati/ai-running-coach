@@ -12,7 +12,7 @@ la lire, **d'où viennent ses données** — et que faire quand elle reste vide.
 
 <span class="arc-video__meta">En vidéo · Étape 05 · 1 min 29</span>
 
-**[Tour du propriétaire](../video/tableau-de-bord/index.html)** — Visite guidée du tableau de bord local, en lecture seule : une question par vue.
+**[Tour du propriétaire](../video/tableau-de-bord/index.html)** — Visite guidée du tableau de bord local, en lecture seule : une question par vue (ancien design, avant la 1.4).
 
 [Regarder](../video/tableau-de-bord/index.html) · [English](../video/tableau-de-bord/index.html?lang=en) · [Toutes les vidéos](../videos.md)
 
@@ -22,10 +22,11 @@ la lire, **d'où viennent ses données** — et que faire quand elle reste vide.
 <!-- /arc-video -->
 
 
-Les captures viennent d'un vrai workspace : deux ans de fichiers (août 2024 →
-septembre 2026), la préparation et le déroulé d'un ultra-trail de 110 km le
-13 septembre 2026, puis le premier bloc de reprise. Date de référence : mercredi
-23 septembre, dix jours après la course.
+Les captures viennent du workspace de démonstration d'une athlète fictive, Camille
+(huit mois de fichiers, jusqu'au mardi 29 septembre 2026, à 54 jours du Trail des Crêtes) :
+aucune donnée réelle. Elles sont **générées par un script**, dans le design roadbook, en thème
+clair (sauf mention) : `uv run --with playwright scripts/docs_capture.py` les régénère
+(voir [la procédure](../videos.md#captures-de-la-documentation)).
 
 !!! tip "Partout dans le tableau de bord"
     - **Le bandeau du haut** rappelle l'objectif de `planning/active_objective.md` :
@@ -104,7 +105,7 @@ Trois graphiques, sur 3 mois, 6 mois ou un an :
   impulsion-réponse de Banister, calculé sur le TRIMP (voir
   [Marques et métriques](../marques.md)). Quand la fatigue passe sous la condition,
   la forme devient positive : vous êtes frais. Le jour de course est marqué ; on
-  voit ici la fatigue bondir à plus de 200 le 13 septembre, puis la forme redevenir
+  voit ici la fatigue bondir à plus de 200 après l'ultra du 13 juin, puis la forme redevenir
   positive pendant la reprise.
 - **La projection jusqu'à la course** (#172) prolonge ces trois courbes **en
   pointillés** depuis aujourd'hui jusqu'à la date de l'objectif actif, et affiche
@@ -414,11 +415,11 @@ le coach n'a pas tranché : rien n'est inventé.
 
 ![Santé, carte Foulée : tendances mesurées par la montre, indices des inspections photo, confiance et désaccords](../assets/dashboard/sante-foulee.webp)
 
-*La carte Foulée (workspace de démonstration) : 98 séances de course avec dynamique, dont 71 avec
+*La carte Foulée (workspace de démonstration) : 95 séances de course avec dynamique, dont 68 avec
 balance ; chaque grandeur avec sa moyenne et son sens de variation sur les 4 dernières semaines ;
 la balance reste dans la bande grisée de ±1 point autour de 50 % ; en bas, les indices tirés des
-inspections photo et les deux désaccords relevés — indices d'attaque différents selon la paire, et
-usure asymétrique alors que la balance mesurée est symétrique (« la mesure prime »).*
+inspections photo et le désaccord relevé — usure asymétrique alors que la balance mesurée est
+symétrique (« la mesure prime »). Avec une seule paire inspectée, la confiance est dite faible.*
 
 Une carte en bas de la vue Santé (#151), montrée **même quand le bilan matinal est désactivé**
 (elle ne dépend pas de `[health].morning_check` : aucune donnée de santé du matin). Elle sépare
@@ -492,7 +493,7 @@ l'écrit et pointe vers `skills/fit-download` ; rien n'est inventé. Hors tablea
 Le plan de la semaine face au réalisé. Pour chaque jour :
 
 - **les séances prévues** et leur statut — *Prévue*, *Faite*, *Déplacée*, *Manquée*,
-  *Annulée* ; ici, le footing du mardi a été couru le mercredi ;
+  *Annulée* ; ici, le seuil du mardi est annulé par le bilan matinal et les côtes passent de mercredi à jeudi ;
 - **la catégorie météo** du jour (*Optimal*, *Vigilance*…) quand une prévision existe ;
 - **les séances réellement enregistrées**, sous le plan : un clic ouvre leur détail.
 
@@ -515,12 +516,15 @@ récente). Une **seule** semaine sans fichier entre deux semaines écrites par `
 pointillé « Semaine sans plan », jamais remplie. Deux semaines manquantes d'affilée, ou une
 voisine écrite à la main, coupent le bloc. Les données viennent de `/api/block`.
 
-En dessous, **le réalisé face à la cible** de la semaine (18,2 km sur 40 visés), puis
+En dessous, **le réalisé face à la cible** de la semaine (ici 0 h sur 7 h prévues : la semaine
+commence), puis
 **la conformité** — le KPI de l'épopée #20 (story #33) : % de séances faites, ratio
 durée réalisée/planifiée, ratio D+ réalisé/planifié (route : ratio absent, pas de D+
 significatif), le tout aussi par intensité (*Facile* : récupération, endurance ;
-*Qualité* : tempo, seuil, VO2max, course ; *Autre* : renforcement et toute intensité
-non classée, pour que Facile + Qualité + Autre reconstitue toujours le total). Les
+*Qualité* : tempo, seuil, VO2max, course ; *Renforcement* ; *Autre* : toute
+intensité non classée, pour que Facile + Qualité + Renforcement + Autre reconstitue toujours
+le total). Une ligne **Hors plan** (nombre et durée) signale les activités qu'aucune
+séance prévue n'a appariées : information à côté, jamais comptée dans les ratios. Les
 séances de **repos**, **annulées** et **déplacées** sont retirées du calcul (elles ne
 comptent ni en séance faite ni en manquée), les séances des jours pas encore passés
 de la semaine en cours ne sont jamais comptées manquées, et une séance du jour même
@@ -559,9 +563,10 @@ la liste **Plans** saute directement aux semaines qui ont un plan.
 La même vue montre les semaines à venir — ici une semaine d'un plan de transition sur
 dix semaines, écrit en un seul fichier multi-semaines (#69) : fiches de renforcement,
 côtes et home trainer, déjà poussés sur le calendrier Garmin, et l'extrait du plan
-du coach pour cette semaine-là :
+du coach pour cette semaine-là. La capture montre, avec le workspace de démonstration, une
+semaine du squelette d'un bloc (créneaux « à définir ») sous la frise du bloc :
 
-![Une semaine à venir : séances planifiées, poussées sur le calendrier Garmin](../assets/dashboard/semaine-bloc.webp)
+![Une semaine à venir : le squelette du bloc, créneaux à définir sous la frise](../assets/dashboard/semaine-bloc.webp)
 
 | Alimentée par | Écrit par |
 |---|---|
@@ -604,7 +609,7 @@ faute de fréquence cardiaque et d'effort perçu, un astérisque.
 
 ### Détail d'une séance
 
-![Détail d'une séance : chiffres clés, météo, splits et analyse du coach](../assets/dashboard/seance.webp)
+![Détail d'une séance : carte, chiffres clés, météo et profil](../assets/dashboard/seance.webp)
 
 - **La carte** : la trace GPS des échantillons FIT sur un fond topographique
   (OpenTopoMap par défaut, `[dashboard].map_tiles`), colorée au choix par **allure**
@@ -728,10 +733,16 @@ pas tracé ; il reste dans le tableau.
 
 ![Tours d'une séance structurée : l'allure ramenée au kilomètre](../assets/dashboard/seance-tours.webp)
 
+*Le seuil 4 × 8 min du 22 septembre : un tour par étape (échauffement, quatre blocs de seuil, trois
+récupérations) ; le dernier tour, de 40 m, n'est pas tracé mais reste dans le tableau.*
+
 Sur une longue sortie, le graphique devient le profil de la course : ici les 110 km
 de l'ultra, les ravitaillements lisibles en creux de FC et en pics d'allure.
 
 ![Splits d'un ultra-trail de 110 km](../assets/dashboard/seance-ultra.webp)
+
+*Le graphique de l'« Ultra du Val » (110 km, 4 300 m D+) du 13 juin, séance fictive du workspace de
+démonstration ; les 110 kilomètres se dépliant en détail sous le graphique.*
 
 | Alimentée par | Écrit par |
 |---|---|
@@ -819,10 +830,9 @@ matériel, dans la vue [Hypothèses](#hypotheses). Elle réunit, dans cet ordre 
 vivaient jusque-là dans Performance.
 
 !!! note "Captures de cette section"
-    Elles viennent d'un **workspace de démonstration** (générateur des tests,
-    `tests/lib/synthetic.py`), pas du workspace réel des autres captures : un inventaire
-    varié (paire proche du seuil, paire retirée, frontale à contrôler, poche à eau
-    bientôt à nettoyer), sans exposer de données personnelles.
+    Le workspace de démonstration de Camille, comme les autres captures, avec un
+    inventaire varié (paire proche du seuil, paire retirée, frontale à contrôler, poche à
+    eau bientôt à nettoyer) : aucune donnée personnelle.
 
 Sans matériel déclaré, la vue montre un état vide utile : la syntaxe à écrire dans « Matériel &
 lieux » du profil, la commande de simulation `python3 scripts/garmin_gear_backfill.py` pour
@@ -834,20 +844,23 @@ la carte le dit. Les paires marquées « ignorées » dans le profil sont listé
 la vue.
 
 **Chaussures** (#40) — kilométrage cumulé de chaque paire déclarée dans « Matériel & lieux » du
-profil (course et randonnée seulement), une ligne « à surveiller » au-delà du seuil d'alerte,
-les paires retirées affichées en grisé sans jamais alerter, et une ligne « inconnue » par
+profil (course et randonnée seulement), une pastille « Fin de vie — à retirer ? » au-delà du
+seuil d'alerte, les paires retirées affichées en grisé sans jamais alerter (« retirée (Garmin) »
+quand la paire est retirée dans Garmin Connect sans que sa puce le dise encore — voir
+[Synchronisation du matériel Garmin](../garmin-setup.md#synchronisation-du-materiel-garmin)), et une ligne « inconnue » par
 `gear_id` vu sur une séance mais absent du profil — jamais masqué silencieusement. Depuis #132 :
 le kilométrage inclut le « départ » déclaré sur la puce (rappelé sous le total : « dont N km de
 départ »), un badge **« ≈ N sem. »** donne la prévision de retraite au rythme des 28 derniers
-jours (rien sans usage récent, « seuil dépassé » au-delà du seuil), « proche du seuil » apparaît
+jours (rien sans usage récent ni au-delà du seuil), « proche du seuil » apparaît
 dès 90 %, et le rôle `usage:` déclaré s'affiche à côté du nom.
 
 ![Matériel : ce qui est à traiter, puis le kilométrage de chaque paire](../assets/dashboard/materiel.webp)
 
-*La vue Matériel : en tête « À traiter » — la frontale a dépassé ses 40 h, deux paires sont
-à inspecter —, puis les chaussures : l'Adizero SL (« dont 120 km de départ », usure visible
-à la dernière inspection) et la Speedgoat, paire par défaut, affichent leur prévision de
-retraite (≈ 5 et ≈ 4 semaines) ; la Pegasus retirée reste visible en grisé.*
+*La vue Matériel : en tête « À traiter » — la frontale a atteint son seuil (56,5 h / 55,0 h), la
+Route Légère est à inspecter —, puis les chaussures : la Crête Pro (bleue), paire par défaut
+(« dont 4 km de départ », usure visible à la dernière inspection), et la Route Légère affichent
+leur prévision de retraite (≈ 3 et ≈ 37 semaines) ; la Vieille Grimpeuse retirée reste visible en
+grisé.*
 
 **Équipement** (#134) — un tableau pour tout ce qui n'est pas chaussure (`### Matériel` du
 profil) : par objet, son **usage** (distance, heures, séances, jours depuis la date de
@@ -862,10 +875,10 @@ s'affiche que si le profil déclare du matériel ; le détail des règles est da
 
 ![Équipement : usage par objet, déclencheurs en heures, séances et jours, poche à eau à nettoyer](../assets/dashboard/equipement.webp)
 
-*Le tableau Équipement : la frontale a atteint son seuil en heures (59,7 h / 40 h), la
-ceinture cardio approche de son année (« 12 mois » compté 360 j) et la poche à eau de son
-rappel d'hygiène (28 j / 30 j depuis le dernier entretien) ; les objets du kit
-« trail-long » portent leur étiquette.*
+*Le tableau Équipement : la frontale a atteint son seuil en heures (56,5 h / 55,0 h), la
+ceinture cardio approche du sien (262 j / 290 j) et la poche à eau de son rappel d'hygiène
+(27 j / 30 j depuis le dernier entretien) ; les objets du kit « trail-long » portent leur
+étiquette.*
 
 **Inspections photo** (#135) — pour chaque paire, l'historique des inspections du dossier
 `gear/` (plus récente d'abord) : état 🟢🟡🟠🔴 écrit aussi en toutes lettres, kilométrage à
@@ -884,10 +897,10 @@ n'est à inspecter.
 
 ![Inspections photo : historique par paire, état, zones d'usure, asymétrie et vignettes](../assets/dashboard/inspections.webp)
 
-*Les inspections photo : l'Adizero SL compte deux inspections chaînées — la seconde, plus
-dégradée que la précédente, relève une asymétrie légère (pied gauche plus usé) ; la Speedgoat
-n'a jamais été inspectée (« Inspection conseillée »). Photo schématique : jamais de vraies
-photos dans le dépôt.*
+*Les inspections photo : la Crête Pro (bleue) compte deux inspections chaînées — la seconde
+(24 septembre), plus dégradée que la précédente, relève une asymétrie légère (pied gauche plus
+usé) ; la Route Légère n'a jamais été inspectée (« Inspection conseillée »). Photos
+schématiques : jamais de vraies photos dans le dépôt.*
 
 ### Fiche d'une paire ou d'un objet
 
@@ -898,7 +911,13 @@ ouvre sa fiche, à l'adresse partageable `#/materiel/<gear_id>` :
   sortie la plus longue, meilleurs efforts 1/5/10/21 km sur les séances qui ont des splits,
   seuil et prévision de retraite, paire rattachée ou non à Garmin Connect), **kilomètres par
   mois**, **liste des séances** (chacune renvoie vers son détail) et **historique des
-  inspections** de la paire. Une paire retirée reste consultable ; une paire marquée
+  inspections** de la paire. Une carte **Usage** (#300) précède la liste des séances : rôle déduit,
+  terrain route/trail, D+/km et D−/km, allure et GAP, sorties longues, courses, séances humides,
+  **foulée par tranche d'allure** (comparée aux autres paires de la même tranche seulement, « données
+  insuffisantes » sous 3 séances), confort déclaré, épisodes de douleur ≤ 48 h après une séance
+  rapportés à l'exposition (sans taux sous 5 épisodes ; corrélation, pas causalité), séances sans
+  `gear_id` signalées et dernière inspection — le détail est dans [Choisir ses chaussures](../shoes.md).
+  Une paire retirée reste consultable ; une paire marquée
   « ignorée » le dit, garde ses inspections et n'affiche aucun kilométrage.
 - **Un objet d'équipement** : usage (depuis le dernier entretien, avec le total à vie à côté),
   **déclencheurs** (valeur atteinte face au seuil), **kits** et leurs autres membres, séances où
@@ -908,14 +927,15 @@ ouvre sa fiche, à l'adresse partageable `#/materiel/<gear_id>` :
 
 ![Fiche d'une paire : bilan de carrière, kilomètres par mois, séances et inspections](../assets/dashboard/materiel-fiche.webp)
 
-*La fiche d'une paire : bilan de carrière — kilométrage, séances et période, courses, sortie la
-plus longue, meilleurs efforts, seuil et prévision, lien Garmin —, kilomètres par mois, puis
-la liste des séances (chacune renvoie vers son détail) et les inspections de la paire.*
+*La fiche d'une paire (ici la Crête Pro) : bilan de carrière — kilométrage, séances et période, courses, sortie la
+plus longue, meilleurs efforts, seuil et prévision, lien Garmin —, puis les kilomètres par mois ;
+plus bas viennent la carte Usage, la liste des séances (chacune renvoie vers son détail) et les
+inspections de la paire.*
 
 ![Fiche d'un objet d'équipement : usage depuis l'entretien et total à vie, déclencheurs, kit, séances](../assets/dashboard/materiel-fiche-equipement.webp)
 
-*La fiche d'un objet : la poche à eau compte 4 séances depuis son dernier entretien
-(2 septembre) pour 34 à vie ; son déclencheur en jours (28 j / 30 j) la met « proche du
+*La fiche d'un objet : la poche à eau compte 5 séances depuis son dernier entretien
+(2 septembre) pour 33 à vie ; son déclencheur en jours (27 j / 30 j) la met « proche du
 seuil », avec le rappel avant séance ; le kit « trail-long » renvoie vers ses autres objets.
 Plus bas, les séances d'avant l'entretien sont grisées.*
 
@@ -925,8 +945,9 @@ hors chaussures), lorsqu'ils existent, chacun renvoyant vers sa fiche.
 
 ![Détail d'une séance : chaussure attribuée et équipement porté, en lien vers leurs fiches](../assets/dashboard/seance-materiel.webp)
 
-*Une sortie longue : la Speedgoat, « paire par défaut » (aucune paire déclarée sur la séance),
-et l'équipement porté du kit « trail-long ».*
+*Le trail du 27 septembre : la Crête Pro (bleue), déclarée en chat pour cette séance (sans
+déclaration, la mention « paire par défaut » s'affiche), et l'équipement porté du kit
+« trail-long ».*
 
 Sur **Aujourd'hui**, une tuile « Matériel à contrôler » (ou « Chaussures à surveiller »)
 apparaît dans « Au programme » dès qu'un élément atteint son seuil, avec un lien vers la vue :
@@ -975,7 +996,7 @@ chiffre n'est inventé. Hors tableau de bord : `python3 scripts/arc_index.py pow
 
 **Ma préparation récente couvre-t-elle ce que la course va exiger ?**
 
-![Trail Shape : score de préparation à J-3 d'un ultra de 110 km, composante par composante](../assets/dashboard/trail-shape.webp)
+![Trail Shape : score de préparation à J-54 du Trail des Crêtes, composante par composante](../assets/dashboard/trail-shape.webp)
 
 Un score 0-100 (#63) qui compare les 8 dernières semaines glissantes
 d'entraînement aux exigences de l'objectif actif (`planning/active_objective.md`) —
@@ -1048,7 +1069,11 @@ score sans que ce soit un problème.
 
 Une feuille imprimable par scénario (#187, épopée #170), accessible par le lien
 « Roadbook imprimable du plan de course » en bas de [Trail Shape](#trail-shape)
-(adresse `#/roadbook`, `?plan=<fichier>` pour choisir un plan, `?scenario=safe|realistic|ambitious`).
+(adresse `#/roadbook`, `?plan=<fichier>` pour choisir un plan, `?scenario=safe|realistic|ambitious`,
+`?passages=detailed|aid_stations`).
+Quand un plan existe pour la prochaine course (date du jour ou à venir), la navigation
+affiche aussi une entrée « Roadbook » juste au-dessus de Trail Shape ; un plan déjà couru
+reste joignable par le lien de Trail Shape seulement.
 Elle lit le plan de course persisté dans `planning/` (bloc ```` ```arc ````
 `kind: race_plan`, écrit par `course-strategist`) et ne calcule rien de plus :
 heures de passage et marges de barrière viennent de `scripts/arc_race_pacing.py`,
@@ -1064,8 +1089,9 @@ Une feuille contient :
   heure d'arrivée, objectif du plan) ;
 - le **profil d'élévation**, avec les ravitos numérotés (R1, R2…) et la nuit
   hachurée — **relatif au départ** : le plan ne contient pas l'altitude absolue ;
-- les **sections** (de ravito à ravito) : km, distance, D+/D−, temps, heure de
-  passage et durée écoulée, barrière horaire avec sa marge (texte « TENDU » /
+- les **sections** (d'un point de passage à l'autre) : km, distance, D+/D−, temps et allure
+  moyenne (distance / temps en mouvement, brute : pente non corrigée), heure de passage et durée
+  écoulée, barrière horaire avec sa marge (texte « TENDU » /
   « HORS DÉLAI », jamais la seule couleur), ravito avec **ce qu'on y prend**
   (`take` du plan nutrition) et ce qu'il sert, drapeau **nuit / frontale** ;
 - le **matériel obligatoire** en liste à cocher, avec son statut contre l'inventaire
@@ -1075,7 +1101,21 @@ Une feuille contient :
   départ renseigné, pas de barrière, `take` absent…) : une donnée absente est
   dite absente, jamais inventée.
 
-Le sélecteur de scénario bascule sans nouvel appel. **Imprimer / PDF** ouvre la
+Le sélecteur **Points de passage** choisit le découpage des sections :
+
+- **Détaillé** (par défaut) : les ravitos, plus des repères tirés des segments du plan,
+  gardés seulement à **au moins 15 min** du point précédent et du ravito ou de l'arrivée
+  qui suit. Un 10 km a ainsi 3 ou 4 repères, un ultra quelques dizaines au lieu d'une
+  centaine de segments. Les repères sont choisis sur le scénario réaliste : les trois
+  feuilles ont les mêmes kilomètres, seules les heures changent.
+- **Ravitaillements uniquement** : départ, ravitos, arrivée. Grisé quand le plan n'a aucun
+  ravito sur le parcours.
+
+Un ravito déclaré à l'arrivée (le dernier, à moins de 2 % de la fin mesurée du GPX, 50 m au
+moins) est l'arrivée elle-même : aucun arrêt ajouté au temps total, pas de ligne à part, sa
+barrière et ce qu'on y prend vont sur la ligne d'arrivée (même règle que la fiche COROS).
+
+Les sélecteurs de scénario et de points de passage basculent sans nouvel appel. **Imprimer / PDF** ouvre la
 boîte d'impression du navigateur (`window.print()`, aucun service ni
 dépendance : choisissez « Enregistrer au format PDF ») ; **Imprimer les 3
 scénarios** met un scénario par page. La feuille d'impression est en A4
@@ -1165,8 +1205,8 @@ règle(s), sources, résultat — et un lien vers ce journal complet.
 
 Les rapports du coach — bilans hebdomadaires, validations du jour, comparaisons de
 parcours, analyses de course —, du plus récent au plus ancien, avec leur type et leur
-période. Un clic les rend lisibles, tableaux compris ; ici, la comparaison entre la
-prévision et le déroulé réel de l'ultra :
+période. Un clic les rend lisibles, tableaux compris ; ici, le bilan de la semaine du 21 au
+27 septembre :
 
 ![Un rapport du coach, rendu dans le tableau de bord](../assets/dashboard/rapport.webp)
 
@@ -1261,7 +1301,7 @@ tableau de bord, dans « Autres » tant qu'elle n'est rattachée à aucun modèl
 ![Fichiers hors contrat : ce qui manque à chaque fichier](../assets/dashboard/fichiers.webp)
 
 Les fichiers sans bloc de données, avec un bloc invalide, ou illisibles — chacun avec
-ce qui lui manque. Le lien n'apparaît dans le menu que s'il en reste. Pour les
+ce qui lui manque. Le lien n'apparaît dans la navigation que s'il en reste. Pour les
 reprendre : [Migrer vos fichiers](migration.md). Les fichiers écartés à dessein (une
 séance prescrite jamais courue, un doublon) peuvent y rester : c'est une liste de
 contrôle, pas une erreur.
@@ -1281,7 +1321,8 @@ l'entrée `weeks[]` en trop.
 
 Le tableau suit le thème clair ou sombre du système ; le bouton lune force l'un ou
 l'autre, un lien avec `?theme=dark` ou `?theme=light` aussi. Sur un téléphone, le
-menu se replie et les graphiques s'adaptent : c'est la vue à ouvrir le matin, depuis
+rail devient une barre en bas (Aujourd'hui, Semaine, Santé, Coach ou Course, et « Sections » pour
+toutes les autres) et les graphiques s'adaptent : c'est la vue à ouvrir le matin, depuis
 la [machine coach](headless.md) ou [derrière votre reverse proxy](docker.md).
 
 <div class="grid" markdown>
@@ -1304,7 +1345,7 @@ la [machine coach](headless.md) ou [derrière votre reverse proxy](docker.md).
   en erreur, tokens Garmin refusés), *dégradée* (Garmin injoignable, nouvel essai programmé) ou
   *jamais lancée*. En retard, en échec ou dégradée, une pastille rouge apparaît aussi dans
   l'en-tête de toutes les pages.
-- **Réglages** : mode (`schedule` aux heures fixes, `watch` par sondage Garmin), exécuteur,
+- **Réglages** : mode (`schedule` aux heures fixes, `watch` par sondage Garmin ou COROS), exécuteur,
   prochaine exécution attendue, dernier sondage, runs du jour, filet de sécurité, versionnement git.
 - **Derniers runs** (14 jours) : heure, déclencheur (bilan matinal, séance, heure fixe), durée,
   code de sortie, le bloc résumé envoyé en notification, les lignes d'erreur, et le journal complet
@@ -1317,7 +1358,7 @@ Même état en terminal : `python3 scripts/arc_sync_status.py` (`--json` pour le
 
 | Fichiers lus | Écrits par |
 |---|---|
-| `logs/sync-<date>.log`, `logs/watch.log`, `logs/.watch-state.json`, `logs/.sync.lock`, `config/workspace*.toml` (`[sync]`) | `scripts/daily-sync.sh`, `scripts/garmin_watch.py` |
+| `logs/sync-<date>.log`, `logs/watch.log`, `logs/.watch-state.json`, `logs/.sync.lock`, `config/workspace*.toml` (`[sync]`) | `scripts/daily-sync.sh`, `scripts/watch.py` |
 
 Code et durée d'un run ne s'affichent que pour les journaux écrits depuis cette version (pied
 `===== … fin code=N durée=Ns =====`) ; pour les plus anciens, seul le dernier run reprend le code
@@ -1344,7 +1385,7 @@ nourrit :
 | Rapports | `rapports/*.md` | coach |
 | Nutrition | `nutrition/<date>_nutrition.md` | nutritionniste |
 | Hypothèses | aucun fichier du workspace : les modules de calcul (`scripts/arc_*.py`) | — |
-| Synchro | `logs/sync-*.log`, `logs/watch.log`, `logs/.watch-state.json`, `[sync]` | `daily-sync.sh`, `garmin_watch.py` |
+| Synchro | `logs/sync-*.log`, `logs/watch.log`, `logs/.watch-state.json`, `[sync]` | `daily-sync.sh`, `watch.py` |
 
 Chacun de ces fichiers s'ouvre par un bloc de données décrit par le
 [contrat de données](../skills/workspace-data-contract.md) : c'est ce bloc que le

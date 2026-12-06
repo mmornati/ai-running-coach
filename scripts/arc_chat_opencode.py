@@ -40,6 +40,12 @@ Faits établis (voir `tests/data/fixtures/chat/opencode_*.json`, extraits du bin
     `session.updated` avec `info.parentID` ; `metadata.sessionId` sur la partie `task`, vérifiés
     dans le schéma OpenAPI 1.18.32 et `tool/task.ts`) : leurs `permission.asked` (avec `"*": "ask"`)
     portent l'id de la session fille -> même politique ; leurs coûts comptent dans le tour.
+  - Abonnements ChatGPT / GitHub Copilot (#266) : avec `[chat].opencode_data_dir` posé, un modèle
+    `openai/…` ou `github-copilot/…` sans clé API utilise ce magasin d'authentification comme
+    XDG_DATA_HOME (partagé avec la sync, voir `arc_llm.py`) ; config/state/cache restent isolés.
+    Coût rapporté ignoré (ChatGPT : 0 ; Copilot : pseudo-USD de `billing.token_prices`, pas une
+    facture) ; verrou du magasin pendant un tour ChatGPT (rafraîchissement du jeton sans verrou
+    côté OpenCode). Clé absente = comportement historique inchangé.
   - `OPENCODE_CONFIG` charge notre fichier ; le config global `~/.config/opencode` est aussi lu
     -> on isole XDG_CONFIG_HOME/XDG_DATA_HOME/XDG_STATE_HOME/XDG_CACHE_HOME sous `.arc/chat/opencode/xdg`.
 """
@@ -64,6 +70,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+import arc_credentials
+import arc_llm
 from arc_chat_backend import (SYSTEM_ADDENDUM, system_addendum, BackendError, ChatBackend, TurnContext,
                               resolve_workspace_path)
 from arc_chat_tools import (REFUSAL_DENY, display_input, fs_list_input, gate, map_leanproxy,
@@ -79,6 +87,7 @@ SOCKET_TIMEOUT_S = 120.0         # lecture du flux SSE (le serveur émet un `ser
 TURN_TIMEOUT_S = 1800.0          # durée maximale d'un tour (hors attente d'approbation), `[chat].turn_timeout_s`
 HEARTBEAT_EVENTS = ("server.heartbeat", "server.connected")
 ABORT_GRACE_S = 15.0
+STORE_WAIT_S = 120.0             # attente du verrou du magasin ChatGPT (sync en cours), voir arc_llm.StoreGate
 
 # Permissions refusées d'office (sans passer par la politique) : sans objet dans le chat.
 ALWAYS_REJECT = ("question", "external_directory", "doom_loop", "todowrite", "todoread")
@@ -120,7 +129,15 @@ def canonical_tool(name: str, tool_input: Optional[dict], mcp_servers: Any = ())
                                             inp.get("include") or inp.get("glob"))
         return "fs.list", fs_list_input(inp.get("path"))
     if name == "bash":
-        return "shell", {"command": inp.get("command", "")}
+        out = {"command": inp.get("command", "")}
+        # Le répertoire d'exécution fait partie de l'appel : sans lui, un préfixe relatif autorisé
+        # (`python3 scripts/arc_index.py`) désignerait un autre fichier depuis un sous-dossier.
+        # Transmis à la politique (refus hors racine du workspace), au hash et à la carte.
+        for key in ("workdir", "cwd"):
+            if inp.get(key) not in (None, ""):
+                out["workdir"] = str(inp[key])
+                break
+        return "shell", out
     if name == "webfetch":
         return "web.fetch", {"url": inp.get("url", "")}
     if name in ("websearch", "codesearch"):
@@ -174,13 +191,20 @@ def convert_mcp_servers(mcp_json: dict) -> dict:
     return out
 
 
-def build_config(model: str, base_url: str, api_key_env: str, mcp: dict) -> dict:
-    """Contenu de `opencode.json` : fournisseur, MCP, permissions « ask » partout."""
+def build_config(model: str, base_url: str, api_key_env: str, mcp: dict, subscription: bool = False) -> dict:
+    """Contenu de `opencode.json` : fournisseur, MCP, permissions « ask » partout.
+
+    `subscription` (ChatGPT / Copilot) : aucun bloc `provider` — ni clé ni modèle déclaré, le plugin
+    OAuth d'OpenCode filtre lui-même le catalogue (et force le coût à 0 pour ChatGPT) ; une clé
+    `options.apiKey` masquerait la connexion.
+    """
     provider_id, model_id = split_model(model)
     options: dict = {}
     if api_key_env:
         options["apiKey"] = "{env:%s}" % api_key_env   # substitué par OpenCode, jamais écrit en clair
-    if base_url:
+    if subscription:
+        provider = None
+    elif base_url:
         provider = {"npm": "@ai-sdk/openai-compatible", "name": provider_id,
                     "options": {**options, "baseURL": base_url},
                     "models": {model_id: {"name": model_id}}}
@@ -193,7 +217,10 @@ def build_config(model: str, base_url: str, api_key_env: str, mcp: dict) -> dict
         "model": f"{provider_id}/{model_id}",
         "autoupdate": False,
         "share": "disabled",
-        "provider": {provider_id: provider},
+        "provider": {provider_id: provider} if provider is not None else {},
+        # Abonnement : pas d'instantanés de fichiers (clé `snapshot` du schéma OpenCode 1.18.35,
+        # core/src/v1/config/config.ts) — inutiles pour le chat et coûteux dans le workspace.
+        **({"snapshot": False} if subscription else {}),
         "mcp": mcp,
         # `*` = ask : l'adaptateur reçoit CHAQUE demande de permission (lectures comprises) et
         # applique la politique du coach ; les outils sans objet disparaissent du contexte.
@@ -251,6 +278,33 @@ class _Turn:
         return {self.root} | self.children
 
 
+class _Lease:
+    """Verrou du magasin tenu par UN tour, du début à la fin (attentes d'approbation comprises).
+
+    `close()` est idempotent et appelé dans un `finally` : le verrou ne survit jamais au tour.
+    Aucune relâche pendant une approbation (elle compliquait la reprise et fuyait le verrou) : une
+    synchronisation qui attend trop longtemps est simplement reportée au passage suivant.
+    """
+
+    def __init__(self, gate: Any) -> None:
+        self.gate = gate
+        self._lock = threading.Lock()
+        self.held = False
+
+    def acquire(self, timeout_s: float) -> bool:
+        if self.gate.acquire(timeout_s):
+            with self._lock:
+                self.held = True
+            return True
+        return False
+
+    def close(self) -> None:
+        with self._lock:
+            held, self.held = self.held, False
+        if held:
+            self.gate.release()
+
+
 class OpenCodeBackend(ChatBackend):
     name = "opencode"
 
@@ -261,6 +315,7 @@ class OpenCodeBackend(ChatBackend):
         self._base = ""
         self._password = ""
         self._mcp_names: set = set()
+        self._garmin_stamp: Optional[tuple] = None   # jetons Garmin vus par le garmin-mcp du serveur en cours
 
     # -- utilitaires de configuration ---------------------------------
 
@@ -274,6 +329,9 @@ class OpenCodeBackend(ChatBackend):
     def _api_key_env(self) -> str:
         return str(self.config.get("api_key_env") or DEFAULT_API_KEY_ENV)
 
+    def llm_key_env(self) -> str:
+        return self._api_key_env()
+
     def _base_url(self) -> str:
         return str(self.config.get("base_url") or "").strip()
 
@@ -281,7 +339,55 @@ class OpenCodeBackend(ChatBackend):
         return str(self.config.get("opencode_bin") or "") or shutil.which("opencode")
 
     def _need_key(self) -> bool:
+        if self._subscription() is not None:
+            return False
         return not (self._base_url() and _is_loopback_url(self._base_url()))
+
+    # -- abonnement ChatGPT / Copilot (#266) -----------------------------
+
+    def _data_dir(self) -> str:
+        raw = str(self.config.get("opencode_data_dir") or "").strip()
+        if not raw:
+            return ""
+        path = os.path.expanduser(raw)
+        # Chemin relatif : toujours résolu depuis le workspace (comme daily-sync.sh), jamais depuis le cwd.
+        return os.path.abspath(path if os.path.isabs(path) else os.path.join(str(self.workspace), path))
+
+    def _subscription(self) -> Optional[dict]:
+        """Entrée du catalogue (chatgpt|copilot) si ce chat utilise un abonnement, sinon None.
+
+        Lit la clé BRUTE `api_key_env` : `_api_key_env()` renvoie un défaut quand elle est vide.
+        """
+        return arc_llm.subscription_entry(self._model(), self._data_dir(),
+                                          str(self.config.get("api_key_env") or ""), self._base_url())
+
+    def billing(self) -> Optional[dict]:
+        entry = self._subscription()
+        if entry:
+            return {"mode": "subscription", "label": entry["plan_label"]}
+        if arc_llm.is_openrouter_free_model(self._model()):
+            # Essai gratuit (#267) : aucun coût, mais un quota. Pas d'appel réseau ici (statut interrogé souvent) :
+            # `arc_llm.py free-quota` donne le reste du jour.
+            return {"mode": "free", "label": "Essai gratuit OpenRouter",
+                    "quota": "environ 50 requêtes par jour sans achat de crédits (1 000 après 10 $)",
+                    "privacy": "les modèles gratuits conservent vos prompts : pas de données de santé sensibles"}
+        return None
+
+    def _auth_missing(self) -> Optional[str]:
+        entry = self._subscription()
+        if entry is None or arc_llm.auth_status(self._data_dir(), entry["opencode_provider"])["present"]:
+            return None
+        return arc_llm.missing_auth_message(entry, self._data_dir())
+
+    def _store_gate(self) -> Optional["arc_llm.StoreGate"]:
+        """Verrou du magasin, seulement quand le jeton se rafraîchit (ChatGPT)."""
+        entry = self._subscription()
+        if entry is None or not entry.get("refreshes_tokens"):
+            return None
+        gate_obj = getattr(self, "_gate_obj", None)
+        if gate_obj is None or gate_obj.data_dir != self._data_dir():
+            gate_obj = self._gate_obj = arc_llm.StoreGate(self._data_dir())
+        return gate_obj
 
     def _read_mcp(self) -> dict:
         """Entrées MCP d'OpenCode : `.mcp.json` du workspace, sinon config OpenCode de l'utilisateur."""
@@ -292,10 +398,12 @@ class OpenCodeBackend(ChatBackend):
                 return servers
         except (OSError, ValueError):
             pass
+        if self.family_member:      # mode famille : la config OpenCode du compte système n'est pas celle du membre
+            return {}
         home_cfg = Path(os.environ.get("HOME", "~")).expanduser() / ".config" / "opencode" / "opencode.json"
         try:
             found = json.loads(home_cfg.read_text(encoding="utf-8")).get("mcp") or {}
-            return {k: v for k, v in found.items() if k in ("garmin", "intervals", "strava", "leanproxy")}
+            return {k: v for k, v in found.items() if k in ("garmin", "intervals", "strava", "coros", "leanproxy")}
         except (OSError, ValueError):
             return {}
 
@@ -309,7 +417,8 @@ class OpenCodeBackend(ChatBackend):
         mcp = self._read_mcp()
         self._mcp_names = set(mcp)
         cfg = build_config(self._model(), self._base_url(),
-                           self._api_key_env() if self._need_key() else "", mcp)
+                           self._api_key_env() if self._need_key() else "", mcp,
+                           subscription=self._subscription() is not None)
         self._state_dir.mkdir(parents=True, exist_ok=True)
         path = self._state_dir / "opencode.json"
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -333,6 +442,9 @@ class OpenCodeBackend(ChatBackend):
         version = version[0].strip()
         if out.returncode != 0:
             return False, f"opencode --version a échoué ({short(version, 80)})"
+        missing = self._auth_missing()
+        if missing:
+            return False, missing
         if self._need_key() and not os.environ.get(self._api_key_env(), "").strip():
             return False, f"clé API absente : variable {self._api_key_env()} vide"
         note = "" if version == OPENCODE_TESTED_VERSION else f" (testé avec {OPENCODE_TESTED_VERSION})"
@@ -365,24 +477,68 @@ class OpenCodeBackend(ChatBackend):
         except BackendError:
             return False
 
+    def _garmin_tokens_stamp(self) -> Optional[tuple]:
+        """Empreinte (nom, mtime, taille) des fichiers de jetons Garmin du workspace, None si illisible.
+
+        Même dossier que celui que voit `garmin-mcp` (`arc_credentials`, `GARMINTOKENS` du `.mcp.json`).
+        """
+        try:
+            path = arc_credentials.garmin_tokens_dir(None, self.workspace)
+            files = [path] if path.is_file() else sorted(p for p in path.iterdir() if p.is_file())
+            return tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in files)
+        except (Exception, SystemExit):  # noqa: BLE001 — verrou de workspace, dossier absent : pas d'empreinte
+            return None
+
+    def _garmin_tokens_rotated(self) -> bool:
+        """Jetons Garmin réécrits sur disque depuis le démarrage du serveur, et aucun tour en cours.
+
+        `garmin-mcp` charge les jetons UNE fois, au lancement par `opencode serve`. La sync (cron
+        `watch.py`) les renouvelle chaque jour et Garmin fait alors tourner le jeton de rafraîchissement :
+        celui que le `garmin-mcp` encore vivant garde en mémoire est refusé (401) dès que son jeton
+        d'accès expire, alors que les données de santé du matin, lues par la sync, passent. Il faut
+        donc relancer le serveur — seulement s'il est inactif : un redémarrage couperait le tour
+        d'une autre conversation (on réessaie au tour suivant).
+        """
+        if self._garmin_stamp is None:
+            return False
+        current = self._garmin_tokens_stamp()
+        if current is None or current == self._garmin_stamp:
+            return False
+        try:
+            return not self._busy_sessions()
+        except BackendError:
+            return False
+
     def _ensure_server(self) -> None:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None and self._healthy():
-                return
+                if not self._garmin_tokens_rotated():
+                    return
             self._stop_locked()
             binary = self._binary()
             if not binary:
                 raise BackendError("OpenCode n'est pas installé (binaire « opencode » introuvable).")
+            missing = self._auth_missing()
+            if missing:
+                raise BackendError(missing)
             if self._need_key() and not os.environ.get(self._api_key_env(), "").strip():
                 raise BackendError(f"Clé API du fournisseur absente : la variable {self._api_key_env()} "
                                    "est vide (voir ~/.config/ai-running-coach/llm.env).")
             cfg_path = self.write_config()
             xdg = self._state_dir / "xdg"
-            env = dict(os.environ)
+            env = self.child_env()           # mode famille : workspace du membre imposé (ChatBackend.family_overlay)
             for var, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
                              ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")):
                 (xdg / sub).mkdir(parents=True, exist_ok=True)
                 env[var] = str(xdg / sub)
+            if self._subscription() is not None:
+                # Magasin d'authentification du coach, partagé avec la sync (arc_llm.py) : seul
+                # XDG_DATA_HOME change ; config, état et cache restent isolés.
+                arc_llm.ensure_data_dir(self._data_dir())
+                env["XDG_DATA_HOME"] = self._data_dir()
+                # auth.json partagé, mais base de sessions propre au chat (jamais deux processus de
+                # rôles différents sur la même base SQLite) : chemin absolu = pris tel quel par OpenCode.
+                env["OPENCODE_DB"] = str(self._state_dir / "opencode.db")
             self._password = secrets.token_urlsafe(24)
             env.update({"OPENCODE_CONFIG": str(cfg_path), "OPENCODE_SERVER_PASSWORD": self._password})
             if self._need_key():
@@ -391,6 +547,7 @@ class OpenCodeBackend(ChatBackend):
             self._base = f"http://127.0.0.1:{port}"
             cmd = [binary, "serve", "--pure", "--hostname", "127.0.0.1", "--port", str(port)]
             self._reap_stale()
+            self._garmin_stamp = self._garmin_tokens_stamp()
             try:
                 self._proc = self._spawn(cmd, env, str(self.workspace), str(self._state_dir / "server.log"))
             except OSError as exc:
@@ -561,9 +718,87 @@ class OpenCodeBackend(ChatBackend):
     # -- tour --------------------------------------------------------------
 
     def run_turn(self, ctx: TurnContext, user_message: str) -> None:
+        gate_obj = self._store_gate()
+        lease = None
+        if gate_obj is not None:
+            lease = _Lease(gate_obj)
+            if not lease.acquire(0):
+                # La synchronisation tient le magasin : on le dit avant d'attendre (jusqu'à STORE_WAIT_S).
+                ctx.emit("status", {"message": "Synchronisation en cours : j'attends la connexion ChatGPT…"})
+                if not lease.acquire(STORE_WAIT_S):
+                    raise BackendError("La synchronisation du coach utilise la connexion ChatGPT en ce moment : "
+                                       "réessaie dans quelques minutes.")
+        try:
+            self._run_turn(ctx, user_message)
+        finally:
+            if lease is not None:
+                lease.close()
+
+    def _busy_sessions(self) -> set:
+        """Sessions occupées selon `GET /session/status` ({id: {type}} ; les inactives sont absentes)."""
+        status = self._request("GET", "/session/status", timeout=10)
+        if not isinstance(status, dict):
+            return set()
+        return {k for k, v in status.items() if isinstance(v, dict) and v.get("type") in ("busy", "retry")}
+
+    def _pending_permissions(self, sessions: set) -> list:
+        """Permissions en attente côté serveur pour `sessions` (`GET /permission`)."""
+        pending = self._request("GET", "/permission", timeout=10)
+        if not isinstance(pending, list):
+            return []
+        return [p for p in pending if isinstance(p, dict) and p.get("sessionID") in sessions and p.get("id")]
+
+    def _clear_orphan(self, sid: str) -> None:
+        """Arrête un tour précédent resté actif sur la session (tour coupé par arc_chat sans abort).
+
+        Les tours d'une conversation sont sérialisés : une session encore occupée au début d'un
+        tour n'a plus personne pour répondre à ses permissions, et le nouveau message resterait
+        bloqué derrière elle.
+        """
+        try:
+            if sid not in self._busy_sessions():
+                return
+            for perm in self._pending_permissions({sid}):
+                try:
+                    self._reply(sid, perm["id"], False, REFUSAL_DENY)
+                except BackendError:
+                    pass
+            self._request("POST", f"/session/{sid}/abort", timeout=10)
+            deadline = time.monotonic() + ABORT_GRACE_S
+            while sid in self._busy_sessions() and time.monotonic() < deadline:
+                time.sleep(0.2)
+        except BackendError:
+            pass   # serveur ancien ou sans ces endpoints : le tour tente sa chance
+
+    def _still_working(self, turn: _Turn) -> bool:
+        """Délai d'inactivité atteint : OpenCode travaille-t-il encore (génération longue, muette) ?
+
+        Si oui, les permissions posées sans qu'on ait reçu l'évènement sont rattrapées ici.
+        """
+        try:
+            known = turn.known_sessions()
+            if not known & self._busy_sessions():
+                return False
+            for perm in self._pending_permissions(known):
+                with turn.lock:
+                    if any(perm["id"] in ids for ids in turn.outstanding.values()):
+                        continue
+                    turn.awaiting += 1
+                    turn.outstanding.setdefault(perm["sessionID"], set()).add(perm["id"])
+                worker = threading.Thread(target=self._answer_permission_guarded,
+                                          args=(perm["sessionID"], turn, perm),
+                                          name="opencode-permission", daemon=True)
+                turn.workers.append(worker)
+                worker.start()
+            return True
+        except BackendError:
+            return False
+
+    def _run_turn(self, ctx: TurnContext, user_message: str) -> None:
         self._ensure_server()
         provider_id, model_id = split_model(self._model())
         sid = self._session_id(ctx)
+        self._clear_orphan(sid)
         turn = _Turn(ctx)
         turn.root = sid
         events = self._open_events()
@@ -578,6 +813,9 @@ class OpenCodeBackend(ChatBackend):
             self._consume(sid, turn, events)
         except BackendError:
             self._emit_usage(turn, only_if_known=True)   # coût partiel du tour interrompu
+            if not turn.aborted:
+                # Sinon OpenCode continue seul et ses permissions restent sans réponse.
+                self._abort(sid, turn)
             raise
         finally:
             events.stop()  # type: ignore[attr-defined]
@@ -611,6 +849,11 @@ class OpenCodeBackend(ChatBackend):
                 pass
 
     def _turn_cost_eur(self, turn: _Turn) -> float:
+        if self._subscription() is not None:
+            # Forfait : ChatGPT rapporte 0 ; Copilot rapporte des « USD » dérivés des crédits du forfait
+            # (billing.token_prices d'OpenCode, non vérifié sur un vrai forfait) qui ne sont PAS une
+            # facture : jamais comptés en euros, ni contre le plafond du jour.
+            return 0.0
         return usd_to_eur(turn.cost_usd, turn.ctx.config.get("usd_eur_rate"))
 
     def _adopt_if_child(self, sid: str, turn: _Turn, candidate: str) -> bool:
@@ -654,7 +897,11 @@ class OpenCodeBackend(ChatBackend):
                 self._abort(sid, turn)
                 raise BackendError("Le tour a dépassé la durée maximale autorisée : il a été interrompu.")
             if now - last_event > EVENT_IDLE_TIMEOUT_S:   # vérifié à CHAQUE tour de boucle (battements compris)
-                raise BackendError("Le serveur OpenCode ne répond plus (aucun évènement).")
+                # Une longue génération (plan complet d'un sous-agent) peut rester muette plus
+                # longtemps : tant qu'OpenCode dit la session occupée, on attend (borné par turn_timeout).
+                if turn.aborted or not self._still_working(turn):
+                    raise BackendError("Le serveur OpenCode ne répond plus (aucun évènement).")
+                last_event = time.monotonic()
             try:
                 event = events.get(timeout=0.2)
             except queue.Empty:
@@ -709,7 +956,7 @@ class OpenCodeBackend(ChatBackend):
                 # minutes — on le dit à l'athlète au lieu de laisser une page muette.
                 info = props.get("status") or {}
                 reason = str(info.get("message") or "").strip()
-                short = "fournisseur saturé" if re.search(r"rate.?limit|429|overloaded", reason, re.I) \
+                short = "fournisseur saturé" if re.search(r"rate.?limit|429|503|overloaded", reason, re.I) \
                     else "fournisseur injoignable" if re.search(r"connect|network|timeout", reason, re.I) \
                     else "réponse du fournisseur en échec"
                 attempt = info.get("attempt")
@@ -730,7 +977,7 @@ class OpenCodeBackend(ChatBackend):
             elif etype == "session.error":
                 if turn.aborted:
                     continue
-                raise BackendError(self._translate_error(props.get("error") or {}))
+                raise BackendError(self._translate_error(props.get("error") or {}, self._subscription(), self._data_dir(), self._model()))
 
     # -- évènements ----------------------------------------------------
 
@@ -741,7 +988,7 @@ class OpenCodeBackend(ChatBackend):
             turn.started = True
             error = info.get("error")
             if error and not turn.aborted and not (error.get("name") == "MessageAbortedError"):
-                raise BackendError(self._translate_error(error))
+                raise BackendError(self._translate_error(error, self._subscription(), self._data_dir(), self._model()))
 
     def _on_delta(self, turn: _Turn, props: dict) -> None:
         if props.get("field") != "text" or props.get("messageID") in turn.user_ids:
@@ -965,23 +1212,40 @@ class OpenCodeBackend(ChatBackend):
     # -- fin de tour -----------------------------------------------------
 
     @staticmethod
-    def _translate_error(error: dict) -> str:
+    def _translate_error(error: dict, subscription: Optional[dict] = None, data_dir: str = "", model: str = "") -> str:
         name = str(error.get("name", ""))
         data = error.get("data") or {}
         message = str(data.get("message") or error.get("message") or "")
         status = data.get("statusCode")
         low = message.lower()
+        if subscription is not None:
+            known = arc_llm.translate_subscription_error(subscription, name, status, message, data_dir)
+            if known:
+                return arc_llm.with_diag(known)
+        # OpenRouter (#267) : quota/limite des modèles gratuits (429), fournisseur saturé (503 /
+        # provider_overloaded, gratuit ou payant) et ZDR (404), avant les motifs génériques.
+        # Le corps brut de la réponse, quand OpenCode le rapporte, aide à distinguer jour / minute / amont.
+        known = arc_llm.translate_openrouter_free_error(
+            model, name, status, "%s %s" % (message, data.get("responseBody") or ""))
+        if known:
+            return arc_llm.with_diag(known)
+        # Mêmes mots et mêmes actions que `arc_llm.py check` (#268).
+        openrouter = (model or "").startswith("openrouter/")
         if name == "ProviderAuthError" or status == 401 or "401" in low or "invalid api key" in low \
                 or "unauthorized" in low:
-            return "Clé API du fournisseur refusée (401) : vérifier la clé dans llm.env."
+            fix = (" Ou reconnectez-vous : python3 scripts/arc_llm.py connect openrouter." if openrouter else "")
+            return arc_llm.with_diag("Clé API du fournisseur refusée (401) : vérifier la clé dans llm.env." + fix)
         if status == 402 or "402" in low or "insufficient" in low or "credit" in low:
-            return "Crédit du fournisseur insuffisant (402)."
+            fix = (" Ajoutez du crédit : %s." % arc_llm.CREDITS_URL if openrouter else "")
+            return arc_llm.with_diag("Crédit du fournisseur insuffisant (402)." + fix)
+        if arc_llm.is_provider_overloaded(status, low):
+            return arc_llm.with_diag("Fournisseur du modèle saturé pour le moment (503) : réessaie dans quelques minutes.")
         if status == 429 or "rate limit" in low:
-            return "Limite de débit du fournisseur atteinte : réessaie dans un instant."
+            return arc_llm.with_diag("Limite de débit du fournisseur atteinte : réessaie dans un instant.")
         if name in ("ContextOverflowError",):
             return "La conversation est trop longue pour ce modèle : démarre une nouvelle session."
         if any(w in low for w in ("connect", "unreachable", "enotfound", "econnrefused", "timeout")):
-            return "Fournisseur injoignable : vérifier la connexion et l'URL du fournisseur."
+            return arc_llm.with_diag("Fournisseur injoignable : vérifier la connexion et l'URL du fournisseur.")
         return f"Erreur du fournisseur : {short(message or name or 'inconnue', 200)}"
 
     def _emit_usage(self, turn: _Turn, only_if_known: bool = False) -> None:
@@ -996,6 +1260,7 @@ class OpenCodeBackend(ChatBackend):
             "output_tokens": turn.tokens["output"],
             "cache_read_tokens": turn.tokens["cache_read"],
             "cost_eur": self._turn_cost_eur(turn),
+            **({"billing": "subscription"} if self._subscription() is not None else {}),
         })
 
     def _finish(self, turn: _Turn) -> None:

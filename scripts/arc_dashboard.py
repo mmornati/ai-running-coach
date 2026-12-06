@@ -61,8 +61,20 @@ def parse_args(argv: List[str]) -> Optional[dict]:
     return opts
 
 
+def has_display() -> bool:
+    """Un navigateur graphique est-il atteignable ? macOS et Windows : oui. Ailleurs (Linux, BSD) :
+    seulement avec un écran (DISPLAY ou WAYLAND_DISPLAY). Sans écran, `webbrowser` se rabat sur un
+    navigateur en mode texte (w3m, lynx…) qui prendrait le terminal d'une session SSH et bloquerait
+    le relais des messages du serveur (docs/dashboard/headless.md) : on n'ouvre rien, l'URL reste affichée."""
+    if sys.platform == "darwin" or sys.platform.startswith("win"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def open_browser(url: str) -> None:
     """Navigateur par défaut du système (macOS, Linux, Windows) ; un échec n'arrête rien."""
+    if not has_display():
+        return
     try:
         webbrowser.open(url)
     except Exception:  # noqa: BLE001 — pas de navigateur : l'URL reste affichée

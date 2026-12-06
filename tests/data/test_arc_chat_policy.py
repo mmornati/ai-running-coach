@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -12,7 +13,17 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import coach_config  # noqa: E402
 from arc_chat_backend import payload_hash  # noqa: E402
+import arc_chat_policy  # noqa: E402
 from arc_chat_policy import Policy  # noqa: E402
+
+# Résolution DNS simulée (jamais le réseau dans les tests) : tout nom public se résout vers une adresse
+# publique, sauf ceux listés ici.
+FAKE_DNS = {"nas-maison.example": ["10.0.0.48"], "rebind.example": ["93.184.216.34", "127.0.0.1"],
+            "v6local.example": ["::1"], "absent.example": []}
+
+
+def fake_resolve(host):
+    return FAKE_DNS.get(host, ["93.184.216.34"])
 
 
 class PolicyBase(unittest.TestCase):
@@ -21,6 +32,9 @@ class PolicyBase(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.ws = Path(self._tmp.name).resolve()
         (self.ws / "planning").mkdir()
+        patcher = unittest.mock.patch.object(arc_chat_policy, "resolve_host", side_effect=fake_resolve)
+        self.resolver = patcher.start()
+        self.addCleanup(patcher.stop)
         self.policy = Policy.load(REPO, self.ws)
 
     def d(self, tool, tool_input=None, **kw):
@@ -57,6 +71,22 @@ class PolicyTest(PolicyBase):
                                                      "--declared-kg 70.2"}), "allow")
         self.assertEqual(self.d("shell", {"command": "echo '{\"date\": \"2026-10-10\", \"measurements\": []}' | "
                                                      "python3 scripts/arc_weight_sync.py plan"}), "allow")
+        # COROS : section et validation d'une séance (aucun appel réseau) ; cible FC en % LTHR.
+        self.assertEqual(self.d("shell", {"command": "python3 scripts/arc_coros_workout.py section "
+                                                     "--duration-s 2400 --hr 137 149"}), "allow")
+        self.assertEqual(self.d("shell", {"command": "echo '{\"sportType\": 1}' | "
+                                                     "python3 scripts/arc_coros_workout.py validate"}), "allow")
+        # Fiche Pace Strategy COROS depuis un plan du workspace ; un plan hors du workspace est refusé.
+        self.assertEqual(self.d("shell", {"command": "python3 scripts/arc_coros_workout.py pace-strategy "
+                                                     "--plan planning/plan.md --scenario safe --text"}), "allow")
+        self.assertEqual(self.d("shell", {"command": "python3 scripts/arc_coros_workout.py pace-strategy "
+                                                     "--plan /etc/passwd"}), "deny")
+        # Sommeil COROS : réponse de querySleepOverview passée par un heredoc à délimiteur entre apostrophes.
+        self.assertEqual(self.d("shell", {"command": "python3 scripts/arc_coros_sleep.py --date 2026-10-24 "
+                                                     "--tz Europe/Paris << 'EOF'\n2026-10-24\nSleep Score: 72\nEOF"}), "allow")
+        self.assertEqual(self.d("shell", {"command": "python3 scripts/arc_coros_sleep.py --workspace /tmp"}), "deny")
+        self.assertEqual(self.d("shell", {"command": "python3 scripts/arc_workout_targets.py targets "
+                                                     "--session planning/S.md#2026-10-25 --icu-lthr-bpm 170"}), "allow")
         # #221 : santé du jour lue chez Open Wearables (client REST en lecture seule) — options déclarées
         # seulement ; `--workspace` (redirection vers un autre espace) et toute option inconnue sont refusés.
         self.assertEqual(self.d("shell", {"command": "python3 scripts/arc_openwearables.py health-day "
@@ -77,11 +107,66 @@ class PolicyTest(PolicyBase):
     def test_web(self):
         self.assertEqual(self.d("web.fetch", {"url": "https://wttr.in/Lyon?format=j1"}), "allow")
         self.assertEqual(self.d("web.fetch", {"url": "https://overpass-api.de/api/interpreter"}), "allow")
-        self.assertEqual(self.d("web.fetch", {"url": "https://evil.example/wttr.in"}), "deny")
-        self.assertEqual(self.d("web.fetch", {"url": "https://wttr.in.evil.example/"}), "deny")
+        # Nom public hors liste (site officiel d'une course) : carte d'approbation, pas d'accès libre.
+        self.assertEqual(self.d("web.fetch", {"url": "https://evil.example/wttr.in"}), "ask")
+        self.assertEqual(self.d("web.fetch", {"url": "https://wttr.in.evil.example/"}), "ask")
         self.assertEqual(self.d("web.fetch", {"url": "https://user@evil.example@wttr.in/"}), "deny")
         self.assertEqual(self.d("web.fetch", {"url": "file:///etc/passwd"}), "deny")
-        self.assertEqual(self.d("web.search", {"query": "x"}), "deny")
+        # Recherche web permise (directeur sportif) ; requête vide refusée.
+        self.assertEqual(self.d("web.search", {"query": "trail 30 km Jura mai 2027"}), "allow")
+        self.assertEqual(self.d("web.search", {"query": "  "}), "deny")
+
+    def test_web_calendriers_de_courses(self):
+        for url in ("https://www.kikourou.net/calendrier/", "https://www.betrail.run/races",
+                    "https://www.finishers.com/courses", "https://bases.athle.fr/asp.net/accueil.aspx"):
+            self.assertEqual(self.d("web.fetch", {"url": url}), "allow", url)
+
+    def test_web_reseau_local_jamais_joignable(self):
+        # Même avec une carte : ni IP littérale, ni nom sans point, ni suffixe local (LAN de l'installation).
+        for url in ("http://10.0.0.48:8000/", "http://10.0.0.48/", "http://127.0.0.1/", "http://192.168.1.1/",
+                    "http://2130706433/", "http://0x7f.0.0.1/", "http://localhost/", "http://nas/",
+                    "http://homeassistant.local/", "http://box.lan/", "http://api.internal/",
+                    "http://1.0.0.127.in-addr.arpa/", "http://[::1]/",
+                    "http://0x7f.0x0.0x0.0x1/", "http://0x7f.example/",
+                    "https://" + "a" * 64 + ".example/"):
+            self.assertEqual(self.d("web.fetch", {"url": url}), "deny", url)
+
+    def test_web_aucune_resolution_avant_la_carte(self):
+        # Résoudre avant le consentement enverrait le nom au résolveur DNS (exfiltration) : jamais.
+        for url in ("https://www.kikourou.net/", "http://nas-maison.example/", "https://secret.attacker.example/"):
+            self.d("web.fetch", {"url": url})
+        # Nom public visant le LAN : carte d'abord, refus après approbation (`after_approval`).
+        self.assertEqual(self.d("web.fetch", {"url": "http://nas-maison.example/"}), "ask")
+        self.assertEqual(self.d("web.fetch", {"url": "http://10.0.0.48.nip.io/"}), "deny")
+        self.resolver.assert_not_called()
+
+    def test_apres_approbation_nom_resolu_vers_le_reseau_local(self):
+        ok = self.policy.after_approval
+        for url in ("http://nas-maison.example/", "http://rebind.example/", "http://v6local.example/",
+                    "http://absent.example/", "not a url"):
+            self.assertFalse(ok("web.fetch", {"url": url}), url)
+        self.assertTrue(ok("web.fetch", {"url": "https://www.trail-du-jura.fr/"}))
+        self.resolver.reset_mock()
+        self.assertTrue(ok("web.fetch", {"url": "https://www.kikourou.net/"}))
+        self.assertTrue(ok("mcp:garmin.schedule_workout", {}))
+        self.resolver.assert_not_called()
+
+    def test_resolution_reelle_des_adresses(self):
+        self.assertTrue(arc_chat_policy._public_addresses(["93.184.216.34", "2606:2800:220:1::1"]))
+        for addresses in ([], ["10.0.0.48"], ["100.64.0.1"], ["169.254.1.1"], ["fe80::1%en0"], ["x"]):
+            self.assertFalse(arc_chat_policy._public_addresses(addresses), addresses)
+
+    def test_web_verdicts_configurables(self):
+        custom = self.ws / "web.toml"
+        custom.write_text('[web]\nsearch = "ask"\nunlisted_fetch = "deny"\n', encoding="utf-8")
+        policy = Policy.load(custom, self.ws)
+        self.assertEqual(policy.decide("web.search", {"query": "x"}), "ask")
+        self.assertEqual(policy.decide("web.fetch", {"url": "https://www.trail-du-jura.fr/"}), "deny")
+        custom.write_text('[web]\nunlisted_fetch = "allow"\n', encoding="utf-8")
+        self.assertEqual(Policy.load(custom, self.ws).decide("web.fetch", {"url": "https://www.trail-du-jura.fr/"}),
+                         "ask")      # jamais sans carte : le contrôle des adresses suit l'approbation
+        custom.write_text('[web]\nsearch = "oui"\n', encoding="utf-8")
+        self.assertEqual(Policy.load(custom, self.ws).decide("web.search", {"query": "x"}), "deny")
 
     def test_task_skill_autres(self):
         self.assertEqual(self.d("task", {"agent": "coach"}), "allow")
@@ -137,7 +222,7 @@ class PolicyTest(PolicyBase):
         custom.write_text('[web]\nfetch_domains = ["example.org"]\n', encoding="utf-8")
         policy = Policy.load(custom, self.ws)
         self.assertEqual(policy.decide("web.fetch", {"url": "https://example.org/x"}), "allow")
-        self.assertEqual(policy.decide("web.fetch", {"url": "https://wttr.in/"}), "deny")
+        self.assertEqual(policy.decide("web.fetch", {"url": "https://wttr.in/"}), "ask")
         # Sans fichier : les défauts intégrés s'appliquent.
         empty = Policy.load(self.ws / "absent", self.ws)
         self.assertEqual(empty.decide("mcp:garmin.schedule_workouts", {}), "ask")
@@ -243,6 +328,10 @@ class WebFetchBypassTest(PolicyBase):
                     "https://wttr.in\\@evil.com/", "https://wttr.іn/x", "https://xn--wttr-in-x.evil/",
                     "https://wttr.in./", " https://wttr.in/", "https://wttr.in/ x", "https:wttr.in",
                     "https://user:pw@wttr.in/", "https://wttr.in.@evil.com/"):
+            # Jamais « allow » : un contournement ne passe pour un domaine listé, au mieux il demande une carte.
+            self.assertNotEqual(self.d("web.fetch", {"url": url}), "allow", repr(url))
+        for url in ("https://wttr.in@evil.com/", "https://wttr.in%2eevil.com/", "https://wttr.in:8443/x",
+                    "ftp://wttr.in/", "https://wttr.іn/x", "https://user:pw@wttr.in/"):
             self.assertEqual(self.d("web.fetch", {"url": url}), "deny", repr(url))
 
     def test_domaines_valides(self):
@@ -250,6 +339,41 @@ class WebFetchBypassTest(PolicyBase):
                     "https://fr.wttr.in/x", "https://wttr.in:443/x", "https://wttr.in?x=1",
                     "https://nominatim.openstreetmap.org/search?q=Besan%C3%A7on"):
             self.assertEqual(self.d("web.fetch", {"url": url}), "allow", url)
+
+
+class AfterApprovalServiceTest(PolicyBase):
+    """Bout en bout : une carte approuvée pour un nom qui vise le LAN n'est jamais exécutée."""
+
+    def test_carte_approuvee_puis_refus_si_le_nom_vise_le_reseau_local(self):
+        import threading
+
+        import arc_chat as C
+        from arc_chat_backend import ChatBackend
+
+        seen = {}
+        done = threading.Event()
+
+        class Backend(ChatBackend):
+            name = "mock"
+
+            def run_turn(self, ctx, text):
+                for url in ("http://nas-maison.example/", "https://www.trail-du-jura.fr/"):
+                    inp = {"url": url}
+                    assert ctx.decide("web.fetch", inp) == "ask"
+                    seen[url] = ctx.request_approval("web.fetch", inp, "", [])
+                done.set()
+
+        svc = C.ChatService(self.ws, dict(C.CHAT_DEFAULTS, enabled=True), Backend(self.ws, {}),
+                            policy=self.policy)
+        with unittest.mock.patch.object(svc, "_request_approval", return_value="allow"):
+            sid = svc.sessions.create("mock", "m")["id"]
+            code, turn, _ = svc.begin_turn(sid, "local", "cherche une course")
+            self.assertEqual(code, "ok")
+            self.assertTrue(done.wait(10))
+            self.assertTrue(turn.finished.wait(10))
+            for worker in [t for t in threading.enumerate() if t.name.startswith("chat-turn-")]:
+                worker.join(10)       # fin du `finally` du tour avant le nettoyage du workspace
+        self.assertEqual(seen, {"http://nas-maison.example/": "deny", "https://www.trail-du-jura.fr/": "allow"})
 
 
 class FsListGlobTest(PolicyBase):
@@ -350,6 +474,45 @@ class Round2PolicyTest(PolicyBase):
             self.assertEqual(self.d("fs.list", tool_input), "allow", tool_input)
         # noms seulement : la racine reste permise
         self.assertEqual(self.d("fs.list", {"path": ".", "glob": "*.md"}), "allow")
+
+
+
+class ShellWorkdirTest(PolicyBase):
+    """Un préfixe relatif autorisé ne vaut que depuis la racine du workspace : le `workdir` du
+    bash OpenCode est transmis à la politique, et le chat n'écrit jamais de code exécutable."""
+
+    def bash(self, **inp):
+        sys.path.insert(0, str(REPO / "scripts"))
+        from arc_chat_opencode import canonical_tool
+        return canonical_tool("bash", inp)
+
+    def test_workdir_hors_racine_refuse(self):
+        (self.ws / "planning" / "x" / "scripts").mkdir(parents=True)
+        for workdir in ("planning/x", str(self.ws / "planning" / "x"), "..", "/tmp"):
+            with self.subTest(workdir=workdir):
+                tool, inp = self.bash(command="python3 scripts/arc_index.py", workdir=workdir)
+                self.assertEqual(inp["workdir"], workdir)
+                self.assertEqual(self.d(tool, inp), "deny")
+        tool, inp = self.bash(command="python3 scripts/arc_index.py", cwd="planning/x")
+        self.assertEqual(self.d(tool, inp), "deny")
+
+    def test_workdir_racine_ou_absent_inchange(self):
+        for extra in ({}, {"workdir": str(self.ws)}, {"workdir": "."}, {"workdir": ""}):
+            with self.subTest(extra=extra):
+                tool, inp = self.bash(command="python3 scripts/arc_index.py", **extra)
+                self.assertEqual(self.d(tool, inp), "allow")
+
+    def test_workdir_entre_dans_le_hash(self):
+        from arc_chat_backend import payload_hash
+        _, a = self.bash(command="python3 scripts/arc_index.py")
+        _, b = self.bash(command="python3 scripts/arc_index.py", workdir="planning/x")
+        self.assertNotEqual(payload_hash("shell", a), payload_hash("shell", b))
+
+    def test_pas_de_code_executable_dans_les_dossiers_de_donnees(self):
+        for path in ("planning/x/scripts/arc_index.py", "planning/run.sh", "planning/X.PY"):
+            with self.subTest(path=path):
+                self.assertEqual(self.d("fs.write", {"path": path}), "deny")
+        self.assertEqual(self.d("fs.write", {"path": "planning/note.md"}), "allow")
 
 
 if __name__ == "__main__":
@@ -498,6 +661,7 @@ class SkillScriptsPolicyTest(PolicyBase):
                         "python3 scripts/coach_doctor.py --check garmin_token --json",
                         "python3 scripts/coach_doctor.py --check openwearables --no-probe-ow --json",
                         "python3 scripts/coach_doctor.py --check openwearables --probe-ow",
+                        "python3 scripts/coach_doctor.py --check llm_config --probe-llm --json",
                         "python3 skills/session-parts-analyzer/scripts/analyze_session_parts.py --activity-id 1 --part strides"):
             self.assertEqual(self.sh(command), "allow", command)
 
@@ -505,11 +669,14 @@ class SkillScriptsPolicyTest(PolicyBase):
         self.assertEqual(self.sh("python3 scripts/arc_index.py energy # ; rm -rf x"), "deny")
         self.assertEqual(self.sh("python3 scripts/arc_index.py energy #x"), "deny")
         self.assertEqual(self.sh("python3 scripts/arc_workout_targets.py targets --session planning/S.md#jeudi"), "allow")
+        self.assertEqual(self.sh("python3 scripts/arc_workout_targets.py workout --session planning/S.md#2026-11-23"),
+                         "allow")
 
     def test_options_dangereuses_refusees(self):
         for command in ("python3 scripts/coach_doctor.py --tokens-dir x",
                         "python3 scripts/coach_doctor.py --workspace planning",
                         "python3 scripts/coach_setup.py",
+                        "python3 scripts/arc_llm.py check --probe",
                         "python3 skills/session-parts-analyzer/scripts/analyze_session_parts.py --garmin-host evil.com",
                         "python3 skills/session-parts-analyzer/scripts/analyze_session_parts.py --output /tmp/x.json",
                         "python3 scripts/arc_race_debrief.py debrief --plan /etc/passwd"):
@@ -567,6 +734,97 @@ class ShellChainAndAbsoluteArgsTest(PolicyBase):
         self.assertEqual(self.sh(f"python3 scripts/arc_guardrails.py check --week {self.ws}/planning/S.md --memory"), "allow")
         self.assertEqual(self.sh("python3 scripts/arc_guardrails.py check --week /etc/passwd"), "deny")
         self.assertEqual(self.sh(f"python3 scripts/arc_log.py --output {self.ws}/config/x.json"), "deny")
+
+
+class ShellSkillCatalogFormsTest(PolicyBase):
+    """Formes vues en production (2026-11-23) : `cd <workspace> && python3 .claude/skills/…`. Le catalogue
+    `.claude/skills` / `.opencode/skills` est un lien vers `skills/` (install.sh) : même fichier, même contrôle."""
+
+    SCRIPT = "skills/session-parts-analyzer/scripts/analyze_session_parts.py"
+
+    def setUp(self):
+        super().setUp()
+        (self.ws / "skills" / "session-parts-analyzer" / "scripts").mkdir(parents=True)
+        (self.ws / self.SCRIPT).write_text("")
+        for alias in (".claude", ".opencode"):
+            (self.ws / alias).mkdir()
+            (self.ws / alias / "skills").symlink_to(self.ws / "skills")
+
+    def sh(self, command):
+        return self.d("shell", {"command": command})
+
+    def test_catalogue_de_l_agent_ramene_a_skills(self):
+        for alias in (".claude/skills", ".opencode/skills", f"{self.ws}/.claude/skills", "./skills"):
+            script = self.SCRIPT.replace("skills", alias, 1)
+            self.assertEqual(self.sh(f"python3 {script} --activity-id 1 --part strides"), "allow", script)
+
+    def test_cd_workspace_en_tete_de_chaine(self):
+        self.assertEqual(self.sh(f"cd {self.ws} && python3 .claude/skills/session-parts-analyzer/scripts/"
+                                 "analyze_session_parts.py --activity-id 1 --part strides"), "allow")
+        self.assertEqual(self.sh("cd . && python3 scripts/arc_index.py gear 2>&1"), "allow")
+
+    def test_formes_toujours_refusees(self):
+        other = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__("shutil").rmtree(other, ignore_errors=True))
+        (self.ws / "evil").mkdir()
+        (self.ws / "evil" / "skills").symlink_to(other)
+        for command in (f"cd {other} && python3 scripts/arc_index.py gear",
+                        "cd .. && python3 scripts/arc_index.py gear",
+                        f"cd {self.ws}",
+                        f"cd {self.ws} && echo \"---\"",
+                        f"cd {self.ws} && ls planning",
+                        "cd ~ && python3 scripts/arc_index.py gear",
+                        "python3 .claude/skills/../../x/scripts/arc_log.py",
+                        "python3 evil/skills/session-parts-analyzer/scripts/analyze_session_parts.py",
+                        f"cd {self.ws} && python3 .claude/skills/session-parts-analyzer/scripts/"
+                        "analyze_session_parts.py --output /tmp/x.json"):
+            self.assertEqual(self.sh(command), "deny", command)
+
+    def test_catalogue_qui_pointe_ailleurs_refuse(self):
+        other = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__("shutil").rmtree(other, ignore_errors=True))
+        (self.ws / ".claude" / "skills").unlink()
+        (self.ws / ".claude" / "skills").symlink_to(other)
+        self.assertEqual(self.sh("python3 .claude/skills/session-parts-analyzer/scripts/analyze_session_parts.py"),
+                         "deny")
+
+    def test_indice_de_forme_pour_un_script_autorise(self):
+        refused = "cd /x && python3 .claude/skills/session-parts-analyzer/scripts/analyze_session_parts.py | head"
+        self.assertEqual(self.policy.shell_hint(refused), "python3 " + self.SCRIPT)
+        self.assertEqual(self.policy.shell_hint("python3 scripts/arc_index.py gear | head -5"),
+                         "python3 scripts/arc_index.py")
+        self.assertEqual(self.policy.shell_hint("ls medical | tail -5"), "")
+        self.assertEqual(self.policy.shell_hint("python3 scripts/not_arc_index.py"), "")
+
+    def test_fit_sous_arc_fit_lisible_par_un_script(self):
+        (self.ws / ".arc" / "fit").mkdir(parents=True)
+        (self.ws / ".arc" / "chat").mkdir()
+        run = "python3 " + self.SCRIPT
+        for command in (run + " --fit .arc/fit/25171955090.fit --part interval",
+                        run + " --fit .ARC/fit/25171955090.fit --part interval",
+                        f"{run} --fit {self.ws}/.arc/fit/25171955090.fit"):
+            self.assertEqual(self.sh(command), "allow", command)
+        (self.ws / ".arc" / "fit" / "lien.fit").symlink_to(self.ws / ".arc" / "chat" / "approvals.json")
+        for command in (run + " --fit .arc/coach.db",
+                        run + " --fit .arc/chat/approvals.json",
+                        run + " --fit .arc/fit/../chat/approvals.json",
+                        run + " --fit .arc/fit/lien.fit",
+                        run + " --fit .arc/fit",
+                        run + " --output .arc/fit/x.json",
+                        run + " .arc/fit/25171955090.fit"):
+            self.assertEqual(self.sh(command), "deny", command)
+        self.assertEqual(self.d("fs.read", {"path": ".arc/fit/25171955090.fit"}), "deny")
+
+    def test_arc_chat_jamais_ouvert_par_la_configuration(self):
+        policy = Policy(self.ws, {"shell": {"arc_read_dirs": [".arc/chat", ".arc", "planning", ".arc/../x"]}})
+        self.assertEqual(policy.arc_read_dirs, [])
+
+    def test_argument_refuse_nomme(self):
+        run = "python3 " + self.SCRIPT
+        self.assertEqual(self.policy.shell_refused_arg(run + " --fit .arc/coach.db --part interval"), ".arc/coach.db")
+        self.assertEqual(self.policy.shell_refused_arg(run + " --garmin-host x.example"), "--garmin-host")
+        self.assertEqual(self.policy.shell_refused_arg(run + " --part interval"), "")
+        self.assertEqual(self.policy.shell_refused_arg(run + " --part interval | head"), "")
 
 
 class MultiFilePatchTest(PolicyBase):

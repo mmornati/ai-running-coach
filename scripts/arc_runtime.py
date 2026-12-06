@@ -20,7 +20,8 @@ from pathlib import Path
 ENGINE = Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(ENGINE / "scripts"))
 
-from coach_config import ConfigError, _read_toml_fallback, read_toml  # noqa: E402
+from coach_config import (ConfigError, WorkspaceLockError, _read_toml_fallback,  # noqa: E402,F401
+                          locked_workspace, read_toml)
 
 _TTY = sys.stdout.isatty()
 C_BLUE, C_GREEN, C_YELLOW, C_RED, C_RESET = (
@@ -45,7 +46,17 @@ def err(msg: str) -> None:
 
 def resolve_workspace() -> Path:
     """ARC_WORKSPACE, sinon le workspace mémorisé par ./install.sh --workspace, sinon le moteur.
-    Un chemin qui n'est pas un dossier existant retombe sur le moteur (comme config.sh)."""
+    Un chemin qui n'est pas un dossier existant retombe sur le moteur (comme config.sh).
+
+    Sous ARC_LOCK_WORKSPACE=1 (#127, posé par daily-sync.sh pour le runner), jamais de repli : un
+    ARC_WORKSPACE absent ou qui n'est pas un dossier est refusé (WorkspaceLockError, sortie 1 avec
+    le message), comme dans config.sh — sinon on travaillerait sur le dossier d'un autre membre."""
+    locked = locked_workspace()
+    if locked is not None:
+        if not locked.is_dir():
+            raise WorkspaceLockError(
+                f"ERREUR : ARC_LOCK_WORKSPACE=1 sans ARC_WORKSPACE valide ({locked}) : exécution refusée.")
+        return locked
     raw = os.environ.get("ARC_WORKSPACE", "")
     pointer = Path.home() / ".config/ai-running-coach/workspace"
     if not raw and pointer.is_file():

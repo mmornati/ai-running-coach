@@ -7,7 +7,7 @@ workspace hors de `.arc/` (la base elle-même), et rien n'est exposé hors de la
 machine : le serveur écoute sur 127.0.0.1.
 
     arc_serve.py [--workspace DIR] [--port N] [--memory] [--db FICHIER] [--today AAAA-MM-JJ]
-                 [--listen ADRESSE --allowed-host NOM ...]
+                 [--listen ADRESSE --allowed-host NOM ...] [--family [REGISTRE]]
 
 `--listen` (ou ARC_DASHBOARD_LISTEN) n'existe que pour le conteneur Docker, qui
 doit écouter sur son interface réseau pour que le reverse proxy l'atteigne. Il
@@ -16,6 +16,13 @@ virgules) : les noms sous lesquels le proxy présente le tableau de bord. Tout
 autre en-tête Host reste refusé. Le tableau de bord n'a pas d'authentification
 propre : hors de 127.0.0.1, il se place derrière un proxy qui en a une
 (docs/dashboard/docker.md).
+
+`--family [REGISTRE]` (ou ARC_FAMILY) : mode famille (#127, docs/family.md). Une seule
+application sert plusieurs athlètes, chacun dans son workspace : chaque requête
+`/api/*`, `/media/*` et `/api/chat/*` est routée vers le membre désigné par l'en-tête
+d'identité du proxy d'authentification (`arc_family.py`) ; source hors `trusted_proxies`,
+en-tête absent ou inconnu : 403, sans donnée. `/healthz` et les fichiers statiques de
+`web/` restent anonymes (aucune donnée). Sans `--family`, rien ne change.
 
 Le port vient de `[dashboard].port` (défaut 8765). S'il est pris, les 9 suivants
 sont essayés ; `--port 0` laisse le système choisir (tests). La ligne
@@ -45,6 +52,7 @@ import html
 import json
 import os
 import re
+import socket
 import socketserver
 import sqlite3
 import statistics
@@ -60,6 +68,9 @@ from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arc_block_timeline as BT  # noqa: E402
+import arc_brief as AB  # noqa: E402
+import arc_chat_upload as UP  # noqa: E402
+import arc_family as FM  # noqa: E402
 import arc_guardrails as G  # noqa: E402
 import arc_health_source as HS  # noqa: E402
 import arc_index as I  # noqa: E402
@@ -82,12 +93,14 @@ MIN_BACKGROUND_INTERVAL_S = 0.2
 READY_TIMEOUT_S = float(os.environ.get("ARC_DASHBOARD_READY_TIMEOUT_S", "120"))
 # En dessous, la compression coûte plus qu'elle ne rapporte.
 GZIP_MIN_BYTES = 1024
-COMPRESSIBLE = ("text/", "application/json", "image/svg+xml")
+COMPRESSIBLE = ("text/", "application/json", "application/manifest+json", "image/svg+xml")
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
     ".png": "image/png", ".jpg": "image/jpeg", ".json": "application/json",
     ".woff2": "font/woff2", ".ico": "image/x-icon",
+    # PWA : manifeste d'application (le service worker `sw.js` est servi comme tout `.js`).
+    ".webmanifest": "application/manifest+json",
 }
 # Identifiant STABLE d'une décision (#55) exposé par `/api/decision/<id>` : le nom de
 # fichier SANS son extension (`planning/<id>.md`), jamais le chemin absolu du
@@ -102,7 +115,7 @@ DECISION_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_decision_[^/.]+$")
 # `<workspace>/gear/photos/`, SEULEMENT si une inspection indexée cite ce chemin exact dans `photos`.
 GEAR_PHOTO_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 GEAR_PHOTO_MAX_BYTES = 15 * 1024 * 1024
-GUARDRAILS_DOC_URL = "https://mmornati.github.io/ai-running-coach/guardrails/#les-sept-regles"
+GUARDRAILS_DOC_URL = "https://mmornati.github.io/ai-running-coach/guardrails/#les-regles"
 
 # ---------------------------------------------------------------------------
 # Markdown → HTML (sous-ensemble : ce que les agents écrivent)
@@ -496,6 +509,11 @@ def api_summary(store: Store, q: dict) -> dict:
         sleep_by_date = {r["date"]: r["sleep_total_s"] for r in sleep_rows}
         sleep_debt = M.sleep_debt_7d(sleep_by_date, today, I.athlete_sleep_need_s(athlete))
     heat_acclimation = api_heat_acclimation(store, today, settings, objective)
+    # Roadbook de la prochaine course (#187) : seul un plan dont la date n'est pas passée ouvre
+    # l'entrée « Roadbook » de la navigation — un plan déjà couru reste joignable depuis Trail Shape.
+    next_race_plan = store.one("SELECT source_path AS path, race_name, race_date FROM race_plan "
+                               "WHERE race_date >= ? ORDER BY race_date, source_path LIMIT 1",
+                               (today.isoformat(),))
     return {
         "today": today.isoformat(), "settings": settings, "objective": objective, "athlete": athlete,
         "form": latest, "health": health, "sleep_debt": sleep_debt, "heat_acclimation": heat_acclimation,
@@ -507,6 +525,7 @@ def api_summary(store: Store, q: dict) -> dict:
         "files": {r["parsed_ok"]: r["n"] for r in files},
         "incomplete_files": incomplete, "week_collisions_count": week_collisions_count,
         "compliance_trend": api_compliance_trend(store, q),
+        "next_race_plan": next_race_plan,
         "counts": {
             "activities": (store.one("SELECT COUNT(*) AS n FROM activity") or {}).get("n", 0),
             "reports": (store.one("SELECT COUNT(*) AS n FROM report") or {}).get("n", 0),
@@ -711,6 +730,13 @@ def api_health(store: Store, q: dict) -> dict:
                 "hrv_overnight_ms", "hrv_baseline_low_ms", "hrv_baseline_high_ms", "hrv_status",
                 "resting_hr_bpm", "readiness_score", "sleep_total_s", "sleep_score", "sleep_deep_s",
                 "sleep_rem_s", "sleep_light_s", "verdict", "verdict_reason", "morning_check")})
+            # Consigne sur la séance prévue (`arc_guardrails.py day-advice`) : liste non scalaire, lue dans le bloc.
+            try:
+                advice = json.loads(row["data_json"] or "{}").get("session_advice")
+            except (TypeError, ValueError):
+                advice = None
+            if isinstance(advice, list) and advice:
+                point["session_advice"] = advice
             # Provenance (#218) : posée seulement quand le fichier la déclare (fichiers antérieurs : clés absentes).
             point.update({k: row[k] for k in ("health_source", "health_provider", "hrv_sdnn_ms") if row[k] is not None})
             rhr = row["resting_hr_bpm"]
@@ -779,6 +805,12 @@ def api_week(store: Store, q: dict) -> dict:
                          "FROM weather_day WHERE date >= ? AND date <= ? ORDER BY date", (monday.isoformat(), sunday.isoformat()))
     weeks = [r["week_start"] for r in store.rows(
         "SELECT DISTINCT week_start FROM week WHERE shadowed = 0 ORDER BY week_start")]
+    # Prévu ↔ réalisé : chaque séance porte l'activité que la conformité lui a attribuée,
+    # chaque activité dit si elle est hors plan — la vue ne refait jamais l'appariement.
+    pairing = M.week_pairing(sessions, done, today)
+    sessions = [{**s, **p} for s, p in zip(sessions, pairing["sessions"])]
+    extra = set(pairing["extra_activity_ids"])
+    done = [{**a, "unplanned": a["id"] in extra} for a in done]
     return {
         "week_start": monday.isoformat(), "today": today.isoformat(),
         "week": _strip(week, "body_md", "shadowed"), "body_html": render_markdown(I.C.body_after_block(week["body_md"] or "")) if week else None,
@@ -882,7 +914,7 @@ def api_activity_climbs(store: Store, activity_id: int) -> dict:
     (`climbs: [], reason: None`), au lieu d'afficher partout le même message
     « aucune montée détectée » qui laisserait croire à tort qu'une séance de
     renforcement ou de vélo aurait pu en avoir une."""
-    act = store.one("SELECT sport, garmin_activity_id, intervals_activity_id, strava_activity_id FROM activity WHERE id = ?",
+    act = store.one("SELECT sport, garmin_activity_id, intervals_activity_id, strava_activity_id, coros_activity_id FROM activity WHERE id = ?",
                     (activity_id,))
     empty = {"climbs": [], "vam_by_grade_class": {}}
     if act is None:
@@ -940,7 +972,7 @@ def api_activity_descent(store: Store, activity_id: int) -> dict:
     TOUS les cas vides (contrairement aux montées, l'absence de classe
     qualifiante est toujours documentée ici — critère d'acceptation de #47 :
     « classes sans assez de données -> absentes », jamais silencieusement)."""
-    act = store.one("SELECT sport, garmin_activity_id, intervals_activity_id, strava_activity_id, descent_reference_gap_pace_s_km, "
+    act = store.one("SELECT sport, garmin_activity_id, intervals_activity_id, strava_activity_id, coros_activity_id, descent_reference_gap_pace_s_km, "
                      "descent_reference_source FROM activity WHERE id = ?", (activity_id,))
     empty = {"classes": {}, "reference_gap_pace_s_km": None, "reference_source": None}
     if act is None:
@@ -1108,8 +1140,12 @@ def api_block(store: Store, q: dict) -> dict:
             agg["distance_m"] += row["distance_m"] or 0
             agg["elevation_m"] += row["elevation_gain_m"] or 0
             agg["sessions"] += 1
+    # Repli du volume prévu (`target_duration_s` facultatif au contrat) : somme des séances non éclipsées.
+    planned = {r["week_start"]: r["planned_s"] for r in store.rows(
+        "SELECT week_start, SUM(planned_duration_s) AS planned_s FROM planned_session "
+        "WHERE shadowed = 0 AND week_start IS NOT NULL GROUP BY week_start")}
     obj = store.one("SELECT name, race_date FROM objective WHERE race_date IS NOT NULL ORDER BY source_path LIMIT 1")
-    return BT.build(weeks, done, obj["race_date"] if obj else None, today, obj["name"] if obj else None)
+    return BT.build(weeks, done, obj["race_date"] if obj else None, today, obj["name"] if obj else None, planned)
 
 
 def api_calendar(store: Store, q: dict) -> dict:
@@ -1352,9 +1388,11 @@ def api_roadbook(store: Store, q: dict) -> dict:
     `arc_race_pacing`, matériel : `arc_index.equipment_race_check`, #134) — aucun calcul ici. Sans
     `plan`, le prochain plan dont la date n'est pas passée (sinon le plus récent) ; `scenario`
     (`safe|realistic|ambitious`) ne garde que ce scénario, absent ou inconnu = les trois (la page
-    bascule sans nouvel appel). Lecture seule, aucune donnée de santé."""
+    bascule sans nouvel appel) ; `passages` (`detailed|aid_stations`) choisit le mode des points de
+    passage par défaut (les deux restent servis). Lecture seule, aucune donnée de santé."""
     plan = (q.get("plan", [""])[0] or "").strip()
     wanted = (q.get("scenario", [""])[0] or "").strip()
+    mode = (q.get("passages", [""])[0] or "").strip()
     today = _today(store)                  # avant le verrou : `store.meta` le prend aussi
     with store.lock:
         plans = [dict(r) for r in store.conn.execute(
@@ -1378,6 +1416,11 @@ def api_roadbook(store: Store, q: dict) -> dict:
         model["default_scenario"] = wanted
     elif wanted and wanted != "all":
         model["warnings"].append(f"scénario inconnu « {wanted} » : les trois scénarios sont renvoyés")
+    if mode in RB.PASSAGE_MODES and model.get("passage_modes", {}).get(mode):
+        model["default_passage_mode"] = mode
+    elif mode:
+        model["warnings"].append(f"mode de points de passage indisponible « {mode} » : "
+                                 f"« {model.get('default_passage_mode')} » par défaut")
     return model
 
 
@@ -1667,6 +1710,71 @@ def api_injury_risk(store: Store, q: dict) -> dict:
     return G.evaluate_injury_risk(context, gconf)
 
 
+def brief_facts(store: Store) -> dict:
+    """Faits AGRÉGÉS du brief Horae (`arc_brief.build_brief`) : ce que lisent déjà les vues
+    Aujourd'hui, Semaine, Santé, Matériel et Synchro, réduit à des champs structurés.
+
+    Rien de brut (ni trace, ni échantillon, ni texte libre : titre de séance, motif du verdict,
+    notes) : la séance du jour n'est décrite que par sport, intensité, durée, distance et D+."""
+    today = _today(store)
+    settings = store.meta("settings") or {}
+    morning_check = settings.get("morning_check", "full")
+    sessions = store.rows("SELECT sport, intensity, planned_duration_s, planned_distance_m, planned_elevation_m, status "
+                          "FROM planned_session WHERE date = ? AND shadowed = 0 ORDER BY rowid", (today.isoformat(),))
+    health_today = None
+    if morning_check != "off":
+        series = api_health(store, {"days": ["1"]}).get("series") or []
+        point = series[-1] if series else {}
+        if point.get("date") == today.isoformat() and "morning_check" in point:
+            health_today = {
+                "verdict": point.get("verdict"), "readiness_score": point.get("readiness_score"),
+                "hrv_personal_status": point.get("hrv_personal_status"), "rhr_delta": point.get("rhr_delta"),
+                "advice_actions": sorted({a.get("action") for a in point.get("session_advice") or []
+                                          if isinstance(a, dict) and isinstance(a.get("action"), str)}),
+            }
+    yesterday = today - timedelta(days=1)
+    recent = store.rows("SELECT date, sport, rpe FROM activity WHERE date >= ? AND date <= ?",
+                        (yesterday.isoformat(), today.isoformat()))
+    by_day: dict = {}
+    for act in recent:
+        if act["sport"] in AB.NO_FEEDBACK_SPORTS:
+            continue
+        by_day.setdefault(act["date"], []).append(act["rpe"] is not None)
+    feedback_missing = sorted(day for day, rated in by_day.items() if not any(rated))
+    next_monday = _monday(today) + timedelta(days=7)
+    next_week = store.one("SELECT COUNT(*) AS n FROM planned_session WHERE date >= ? AND date <= ? AND shadowed = 0",
+                          (next_monday.isoformat(), (next_monday + timedelta(days=6)).isoformat()))
+    race = None
+    candidates = store.rows("SELECT name, race_date FROM objective WHERE race_date >= ? "
+                            "UNION ALL SELECT race_name AS name, race_date FROM race_plan WHERE race_date >= ? "
+                            "ORDER BY race_date LIMIT 1", (today.isoformat(), today.isoformat()))
+    if candidates and candidates[0]["race_date"]:
+        race_date = candidates[0]["race_date"]
+        has_plan = store.one("SELECT COUNT(*) AS n FROM race_plan WHERE race_date = ?", (race_date,))
+        race = {"name": candidates[0]["name"], "date": race_date, "has_plan": bool((has_plan or {}).get("n"))}
+    shoes = [{k: s.get(k) for k in ("gear_id", "name", "distance_m", "threshold_m", "alert", "near_threshold",
+                                    "retired", "retire_forecast_date")}
+             for s in store.gear_mileage(today).get("shoes", []) if not s.get("retired")]
+    sync = None
+    try:
+        status = api_sync_status(store)
+    except Exception:                             # noqa: BLE001 — journaux illisibles : pas d'état de sync
+        status = None
+    if status:
+        runs = status.get("runs") or []
+        ok_starts = [r["start"] for r in runs if r.get("rc") == 0 and r.get("start")]
+        starts = [r["start"] for r in runs if r.get("start")]
+        sync = {"verdict": status.get("verdict"), "mode": (status.get("settings") or {}).get("mode"),
+                "last_ok_run_at": max(ok_starts) if ok_starts else None,
+                "oldest_run_at": min(starts) if starts else None,
+                "last_check_at": (status.get("watch") or {}).get("last_check")}
+    return {
+        "today": today.isoformat(), "language": settings.get("language", "fr"), "morning_check": morning_check,
+        "sessions_today": sessions, "health_today": health_today, "feedback_missing": feedback_missing,
+        "next_week_planned": bool((next_week or {}).get("n")), "race": race, "shoes": shoes, "sync": sync,
+    }
+
+
 ROUTES = {
     "/api/summary": api_summary, "/api/assumptions": api_assumptions, "/api/form": api_form, "/api/load": api_load,
     "/api/health": api_health, "/api/week": api_week, "/api/activities": api_activities,
@@ -1687,6 +1795,45 @@ ROUTES = {
 # ---------------------------------------------------------------------------
 
 
+class FamilyStores:
+    """Un `Store` par membre du registre famille, ouvert à la PREMIÈRE requête de ce membre.
+
+    Le membre vient d'`arc_family.authenticate_member` (jamais d'un chemin dérivé de l'en-tête) ;
+    `--memory`, `--today` et le rafraîchissement périodique s'appliquent à chaque `Store` comme en
+    mode mono-athlète.
+    """
+
+    def __init__(self, registry: "FM.Registry", db=None, memory=False, today=None):
+        self.registry, self.db, self.memory, self.today = registry, db, memory, today
+        self._stores: dict = {}
+        self._lock = threading.Lock()
+        origins = []
+        for member in registry.members.values():       # configuration seule : aucun index ouvert ici
+            try:
+                origin = tile_origin(I.settings(I.load_config(member.workspace))["map_tiles"])
+            except Exception:                           # noqa: BLE001 — une config cassée ne bloque pas les autres
+                origin = ""
+            if origin and origin not in origins:
+                origins.append(origin)
+        # CSP des fichiers statiques (anonymes, donc communs) : union des fonds de carte des membres.
+        self.tile_src = "".join(f" {o}" for o in origins)
+
+    def store(self, member) -> "Store":
+        with self._lock:
+            found = self._stores.get(member.id)
+            if found is None:
+                found = Store(member.workspace, self.db, self.memory, self.today, background=True)
+                found.start_background()
+                self._stores[member.id] = found
+        return found
+
+    def stop_all(self) -> None:
+        with self._lock:
+            stores = list(self._stores.values())
+        for found in stores:
+            found.stop_background()
+
+
 # Proxy local du chat (`/api/chat/*`) : un simple tuyau vers le service `arc_chat.py`.
 # Actif seulement si `[chat].enabled` ET que le tableau de bord écoute en boucle locale ;
 # en conteneur / derrière un proxy, c'est Traefik qui route `/api/chat` directement.
@@ -1696,7 +1843,57 @@ CHAT_CONNECT_TIMEOUT_S = 5.0
 CHAT_READ_TIMEOUT_S = float(os.environ.get("ARC_DASHBOARD_CHAT_READ_TIMEOUT_S", "120"))  # > ping SSE (15 s)
 CHAT_UNREACHABLE = {"error": "Service de chat injoignable — lancez scripts/coach-chat.sh start"}
 # En-têtes de requête relayés (liste blanche : ni Cookie, ni Authorization).
-CHAT_FORWARD_REQUEST = ("Content-Type", "X-ARC-Chat", "Origin", "Sec-Fetch-Site", "Accept", "Host")
+CHAT_FORWARD_REQUEST = ("Content-Type", "X-ARC-Chat", "Origin", "Sec-Fetch-Site", "Accept", "Host", "X-Filename")
+# Corps relayés (#342) : les routes JSON sont plafonnées à 1 Mo ici (le service refuse déjà > 64 Ko) ;
+# l'envoi d'une pièce jointe (`.../attachments`) a son propre plafond, relayé en flux (jamais en mémoire).
+# Mono-athlète : `[chat].upload_max_bytes`. Mode famille : plafond fixe de 64 Mo, le service de chat
+# applique ensuite la limite propre à chaque membre.
+CHAT_BODY_MAX = 1024 * 1024
+CHAT_UPLOAD_DEFAULT_MAX = 20 * 1024 * 1024
+CHAT_UPLOAD_FAMILY_MAX = 64 * 1024 * 1024
+CHAT_UPLOAD_IDLE_TIMEOUT_S = 10.0           # inactivité tolérée du client pendant un envoi (comme le service)
+CHAT_UPLOAD_MIN_RATE = 50 * 1024            # débit minimal toléré (octets/s) : échéance = taille / débit
+CHAT_UPLOAD_MIN_DEADLINE_S = 30.0           # plancher de l'échéance globale
+CHAT_DRAIN_MAX_BYTES = 64 * 1024 * 1024     # octets jetés au plus après un refus (413) du proxy
+CHAT_ATTACHMENT_PATH = re.compile(r"^/api/chat/sessions/[^/]+/attachments$")
+# Brief Horae (scripts/arc_brief.py) : point d'entrée MCP, désactivé sans jeton.
+MCP_PATH = "/mcp"
+MCP_READ_TIMEOUT_S = 10.0       # lecture du corps d'un POST /mcp
+MCP_READY_TIMEOUT_S = 8.0       # attente du premier index (le client Horae abandonne à 10 s par défaut)
+
+
+def chat_upload_max(config: dict) -> int:
+    """Plafond (octets) d'une pièce jointe relayée : `[chat].upload_max_bytes`, validé comme dans le chat."""
+    return UP.effective_limit((config.get("chat", {}) or {}).get("upload_max_bytes"))
+
+
+class ClientGone(Exception):
+    """Le client a coupé pendant l'envoi : le tuyau vers le chat est abandonné (le chat échoue vite sur la coupure)."""
+
+
+class _BoundedBody:
+    """Lecture d'au plus `remaining` octets du socket client, pour `http.client` (flux, pas de copie en mémoire)."""
+
+    def __init__(self, rfile, remaining: int):
+        self.rfile, self.remaining = rfile, remaining
+        # Échéance globale alignée sur le service (taille / débit minimal, plancher) ; le délai d'inactivité
+        # par lecture est posé sur la connexion par `_chat_proxy`.
+        self.deadline = time.monotonic() + max(CHAT_UPLOAD_MIN_DEADLINE_S, remaining / CHAT_UPLOAD_MIN_RATE)
+
+    def read(self, size: int = -1) -> bytes:
+        if self.remaining <= 0:
+            return b""
+        if time.monotonic() > self.deadline:
+            raise ClientGone()
+        size = self.remaining if size is None or size < 0 else min(size, self.remaining)
+        try:
+            chunk = self.rfile.read1(size)
+        except OSError:                              # délai d'inactivité, reset : le client est parti ou bloqué
+            raise ClientGone() from None
+        if not chunk:
+            raise ClientGone()
+        self.remaining -= len(chunk)
+        return chunk
 # En-têtes de réponse relayés (jamais de CORS).
 CHAT_FORWARD_RESPONSE = ("Content-Type", "Cache-Control", "X-Accel-Buffering", "Retry-After")
 LOOPBACK_LISTEN = (LOOPBACK, "localhost", "::1")
@@ -1729,7 +1926,11 @@ class Handler(BaseHTTPRequestHandler):
     store: Store = None           # posé par serve()
     allowed_hosts: set = set()
     chat_port: Optional[int] = None   # posé par serve() ; None = pas de proxy
+    chat_upload_max: int = CHAT_UPLOAD_DEFAULT_MAX   # posé par serve() : plafond d'une pièce jointe relayée
     tile_src: str = ""                # posé par serve() : « ␣https://hôte » des tuiles de carte, ou vide
+    family: Optional[FamilyStores] = None   # posé par serve() en mode famille (#127) ; None = mono-athlète
+    brief_token: Optional[str] = None       # posé par serve() : jeton du brief Horae ; None = /mcp n'existe pas
+    brief_base_url: Optional[str] = None    # posé par serve() : URL publique des liens du brief
 
     def log_message(self, fmt, *args):         # silencieux : c'est un outil local
         pass
@@ -1761,8 +1962,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; style-src 'self' https://fonts.googleapis.com; "
-                         f"font-src https://fonts.gstatic.com; img-src 'self' data:{self.tile_src}; "
+                         "default-src 'self'; style-src 'self'; "
+                         f"font-src 'self'; img-src 'self' data:{self.tile_src}; "
                          "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         if self.command != "HEAD":
@@ -1777,6 +1978,30 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").lower()
         return host in self.allowed_hosts or host.rsplit(":", 1)[0] in self.allowed_hosts
 
+    def _family_store(self) -> Optional["Store"]:
+        """Mode famille : `Store` du membre authentifié, ou None (403 déjà envoyé, aucune donnée)."""
+        member, status, message = FM.authenticate_member(self.family.registry, self.client_address[0], self.headers)
+        if member is None:
+            self._json(status, {"error": message})
+            return None
+        self.member = member
+        self.store = self.family.store(member)
+        return self.store
+
+    def _family_chat_ok(self, path: str) -> bool:
+        """Mode famille, route de chat : identité complète, sauf la route à jeton ntfy (`approve/…`)
+        qui n'exige que la source de confiance — le jeton, signé et lié au membre, fait le reste."""
+        if path.startswith(CHAT_PREFIX + "approve/"):
+            if FM.ip_in(self.client_address[0], self.family.registry.trusted_proxies):
+                return True
+            self._json(HTTPStatus.FORBIDDEN, {"error": FM.DENIED})
+            return False
+        member, status, message = FM.authenticate_member(self.family.registry, self.client_address[0], self.headers)
+        if member is None:
+            self._json(status, {"error": message})
+            return False
+        return True
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -1785,9 +2010,27 @@ class Handler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.FORBIDDEN, {"error": "hôte non autorisé"})
             return
         url = urlparse(self.path)
+        if url.path == MCP_PATH:                # brief Horae : POST seulement (405), ou 404 s'il est désactivé
+            self._mcp()
+            return
         if url.path == "/healthz":              # sonde du conteneur : ne réindexe pas
             self._json(HTTPStatus.OK, {"status": "ok"})
-        elif url.path == "/api/version":        # hors de ROUTES : ne réindexe pas, ne dépend pas des données
+            return
+        if self.family is not None and (url.path.startswith("/api/") or url.path.startswith("/media/")):
+            # Mode famille : TOUTE route de données passe par l'identité, avant tout aiguillage.
+            if url.path.startswith(CHAT_PREFIX):
+                if self._family_chat_ok(url.path):          # identité d'abord : 403 avant tout 404
+                    if self.chat_port:
+                        self._chat_proxy()
+                    else:
+                        self._json(HTTPStatus.NOT_FOUND, {"error": "route inconnue"})
+                return
+            if self._family_store() is None:
+                return
+            if url.path == "/api/whoami":
+                self._json(HTTPStatus.OK, {"member": self.member.id, "display_name": self.member.display_name})
+                return
+        if url.path == "/api/version":          # hors de ROUTES : ne réindexe pas, ne dépend pas des données
             self._json(HTTPStatus.OK, api_version(self.store.workspace))
         elif url.path == "/api/sync-status":    # idem : lit logs/, pas l'index
             self._json(HTTPStatus.OK, api_sync_status(self.store))
@@ -1800,16 +2043,137 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._static(url.path)
 
-    def do_POST(self):          # lecture seule (sauf le tuyau vers le service de chat)
+    def do_POST(self):          # lecture seule (sauf le tuyau vers le service de chat et le brief Horae)
+        if urlparse(self.path).path == MCP_PATH:
+            self._mcp()
+            return
         if self.path.startswith(CHAT_PREFIX) and self.chat_port:
             if not self._host_ok():
                 self._json(HTTPStatus.FORBIDDEN, {"error": "hôte non autorisé"})
+                return
+            if self.family is not None and not self._family_chat_ok(urlparse(self.path).path):
                 return
             self._chat_proxy()
             return
         self._json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "lecture seule"})
 
     do_PUT = do_DELETE = do_PATCH = do_POST
+
+    # ------------------------------------------------------------------
+    # Brief Horae : MCP « streamable HTTP » sur POST /mcp (scripts/arc_brief.py, docs/dashboard/horae.md)
+    # ------------------------------------------------------------------
+
+    def _mcp_send(self, status: int, body: Optional[bytes], extra: Tuple[Tuple[str, str], ...] = ()) -> None:
+        """Réponse du point d'entrée MCP : JSON jamais compressé (Horae refuse un corps compressé), jamais en cache."""
+        body = body or b""
+        self.send_response(status)
+        if body:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in extra:
+            self.send_header(name, value)
+        self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _mcp_refuse(self, status: int, message: str, extra: Tuple[Tuple[str, str], ...] = ()) -> None:
+        """Refus AVANT lecture du corps : réponse, puis corps jeté (borné) et connexion fermée."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        self.close_connection = True
+        self._mcp_send(status, json.dumps({"error": message}).encode("utf-8"), extra)
+        if length > 0 and self.command not in ("GET", "HEAD"):
+            self._drain_after_refusal(min(length, AB.MCP_BODY_MAX))
+
+    def _mcp_origin_ok(self) -> bool:
+        """Un navigateur envoie `Origin` : seule l'origine publique du tableau de bord est admise (le client
+        MCP de Horae n'en envoie pas). Défense contre le DNS rebinding, en plus du contrôle de Host."""
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if not origin:
+            return True
+        host = urlsplit(origin).netloc
+        return origin.startswith(("https://", "http://")) and host in self.allowed_hosts
+
+    def _mcp(self) -> None:
+        """`POST /mcp` : JSON-RPC du brief Horae. Rien n'est journalisé (ni jeton, ni corps) ; rien n'est écrit."""
+        if self.brief_token is None or self.family is not None:
+            self._mcp_refuse(HTTPStatus.NOT_FOUND, "route inconnue")   # désactivé : la route n'existe pas
+            return
+        if not self._host_ok():
+            self._mcp_refuse(HTTPStatus.FORBIDDEN, "host not allowed")
+            return
+        if not AB.token_ok(self.headers.get("Authorization"), self.brief_token):
+            self._mcp_refuse(HTTPStatus.UNAUTHORIZED, "unauthorized", (("WWW-Authenticate", 'Bearer realm="mcp"'),))
+            return
+        if self.command != "POST":
+            self._mcp_refuse(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed", (("Allow", "POST"),))
+            return
+        if not self._mcp_origin_ok():
+            self._mcp_refuse(HTTPStatus.FORBIDDEN, "origin not allowed")
+            return
+        if self.headers.get("Transfer-Encoding"):
+            self._mcp_refuse(HTTPStatus.LENGTH_REQUIRED, "content-length required")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._mcp_refuse(HTTPStatus.LENGTH_REQUIRED, "content-length required")
+            return
+        if length > AB.MCP_BODY_MAX:
+            self._mcp_refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self._mcp_refuse(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "application/json expected")
+            return
+        try:
+            self.connection.settimeout(MCP_READ_TIMEOUT_S)
+            body = self.rfile.read(length)
+        except OSError:
+            self.close_connection = True
+            return
+        if len(body) != length:
+            self.close_connection = True
+            return
+        status, out = AB.handle_body(body, self._brief_document, V.cached_engine_version() or "")
+        self._mcp_send(status, out)
+
+    def _brief_document(self) -> dict:
+        now = datetime.now().astimezone()
+        if self.store.background:
+            if not self.store.wait_ready(MCP_READY_TIMEOUT_S):
+                return AB.error_brief(now, "fr")
+        else:
+            self.store.refresh()
+        language = (self.store.meta("settings") or {}).get("language", "fr")
+        try:
+            facts = brief_facts(self.store)
+        except Exception:                        # noqa: BLE001 — aucun détail interne dans le brief
+            return AB.error_brief(now, language)
+        return AB.build_brief(facts, now, self.brief_base_url)
+
+    def _drain_after_refusal(self, length: int) -> None:
+        """Jette (borné en octets et en temps) le corps non lu d'une requête refusée ici, après avoir répondu."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(5.0)
+            remaining = min(length, CHAT_DRAIN_MAX_BYTES)
+            deadline = time.monotonic() + 30.0
+            while remaining > 0 and time.monotonic() < deadline:
+                chunk = self.rfile.read1(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except (OSError, ValueError):
+            pass
 
     def _chat_proxy(self) -> None:
         """Relaie la requête telle quelle au service de chat et renvoie sa réponse au fil
@@ -1818,11 +2182,44 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        body = self.rfile.read(length) if length > 0 else None
-        headers = {h: self.headers[h] for h in CHAT_FORWARD_REQUEST if self.headers.get(h)}
+        upload = bool(CHAT_ATTACHMENT_PATH.match(urlparse(self.path).path))
+        if length > (self.chat_upload_max if upload else CHAT_BODY_MAX):
+            self.close_connection = True                 # refus AVANT de lire le corps
+            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Corps de requête trop volumineux."})
+            self._drain_after_refusal(length)            # sans cela, le RST de la fermeture efface la réponse
+            return
+        body = None
+        if length > 0:
+            body = _BoundedBody(self.rfile, length) if upload else self.rfile.read(length)
+        forward = CHAT_FORWARD_REQUEST
+        if self.family is not None and not urlparse(self.path).path.startswith(CHAT_PREFIX + "approve/"):
+            # L'identité vérifiée ici est transmise telle quelle au chat — sauf sur la route à jeton ntfy, qui
+            # n'en a pas : le membre vient du jeton, jamais d'un en-tête client.
+            forward = forward + (self.family.registry.auth_header,)
+        headers = {h: self.headers[h] for h in forward if self.headers.get(h)}
+        if upload and length > 0:
+            headers["Content-Length"] = str(length)       # corps en flux : sans cela http.client enverrait du chunked
         conn = http.client.HTTPConnection("127.0.0.1", self.chat_port, timeout=CHAT_CONNECT_TIMEOUT_S)
+        if upload:
+            self.connection.settimeout(CHAT_UPLOAD_IDLE_TIMEOUT_S)
         try:
-            conn.request(self.command, self.path, body=body, headers=headers, encode_chunked=False)
+            try:
+                conn.request(self.command, self.path, body=body, headers=headers, encode_chunked=False)
+            except ClientGone:
+                conn.close()                         # client parti ou bloqué : le chat voit la coupure et échoue vite
+                self.close_connection = True
+                try:
+                    self._json(HTTPStatus.REQUEST_TIMEOUT, {"error": "Envoi interrompu ou trop lent."})
+                except OSError:
+                    pass
+                return
+            except OSError:
+                # Le service a pu refuser AVANT la fin du corps (429, 404, 413…) puis fermer : sa réponse est
+                # déjà dans le socket. On la lit avant de conclure à un service injoignable.
+                if conn.sock is None:
+                    raise
+            if upload:
+                self.connection.settimeout(None)     # corps reçu en entier : délai d'origine pour la suite
             conn.sock.settimeout(CHAT_READ_TIMEOUT_S)
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException):
@@ -1992,9 +2389,52 @@ def check_exposure(listen: str, extra_hosts) -> None:
             "Déclarez le nom public (ARC_DASHBOARD_ALLOWED_HOSTS), derrière un proxy authentifié.")
 
 
-def serve(workspace: Path, port: int, db=None, memory=False, today=None,
-          listen: str = LOOPBACK, extra_hosts=()) -> None:
+def brief_settings(extra_hosts, family: bool, env=None) -> Tuple[Optional[str], Optional[str]]:
+    """(jeton, URL des liens) du brief Horae. Jeton absent : `/mcp` n'existe pas. Mode famille : désactivé
+    (un brief par athlète demanderait un jeton par membre). URL des liens : `HORAE_BRIEF_BASE_URL`, sinon
+    `https://<premier nom public déclaré>/`, sinon aucun lien."""
+    env = os.environ if env is None else env
+    token = AB.load_token(env)
+    if token is None:
+        return None, None
+    if family:
+        print("avertissement : brief Horae (/mcp) non disponible en mode famille : point d'entrée désactivé.",
+              file=sys.stderr)
+        return None, None
+    base = (env.get(AB.BASE_URL_ENV) or "").strip()
+    if not base:
+        names = [h.strip().lower() for h in extra_hosts if h.strip()]
+        base = f"https://{names[0]}/" if names else ""
+    return token, AB.link_base(base)
+
+
+def serve(workspace: Optional[Path], port: int, db=None, memory=False, today=None,
+          listen: str = LOOPBACK, extra_hosts=(), family: Optional["FM.Registry"] = None) -> None:
     check_exposure(listen, extra_hosts)
+    Handler.brief_token, Handler.brief_base_url = brief_settings(extra_hosts, family is not None)
+    if Handler.brief_token:
+        print("brief Horae : POST /mcp activé (jeton porteur chargé).", file=sys.stderr, flush=True)
+    if family is not None:
+        family.require_trusted_proxies()
+        # Un `Store` par membre, ouvert à la demande (FamilyStores) : rien n'est indexé au démarrage.
+        Handler.family = FamilyStores(family, db, memory, today)
+        Handler.store = None
+        httpd = bind(port, listen=listen)
+        actual = httpd.server_address[1]
+        Handler.allowed_hosts = host_allowlist(actual, extra_hosts)
+        Handler.chat_port = chat_proxy_port({"chat": {"enabled": bool(family.settings["chat_port"]),
+                                                      "port": family.settings["chat_port"]}}, listen)
+        Handler.chat_upload_max = CHAT_UPLOAD_FAMILY_MAX
+        Handler.tile_src = Handler.family.tile_src
+        print(f"URL: http://127.0.0.1:{actual}/", flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            Handler.family.stop_all()
+            httpd.server_close()
+        return
     # Le premier index (≈ 10 s sur un historique complet avec FIT) se construit en
     # arrière-plan : le serveur écoute tout de suite, la page s'affiche, et les
     # requêtes API attendent la fin de ce passage (`Store.wait_ready`).
@@ -2004,6 +2444,7 @@ def serve(workspace: Path, port: int, db=None, memory=False, today=None,
     Handler.allowed_hosts = host_allowlist(actual, extra_hosts)
     config = I.load_config(workspace)
     Handler.chat_port = chat_proxy_port(config, listen)
+    Handler.chat_upload_max = chat_upload_max(config)
     origin = tile_origin(I.settings(config)["map_tiles"])
     Handler.tile_src = f" {origin}" if origin else ""
     Handler.store.start_background()
@@ -2040,7 +2481,24 @@ def main(argv=None) -> int:
     parser.add_argument("--allowed-host", action="append", dest="allowed_hosts",
                         default=[h for h in os.environ.get("ARC_DASHBOARD_ALLOWED_HOSTS", "").split(",") if h.strip()],
                         help="nom public accepté dans l'en-tête Host (répétable)")
+    parser.add_argument("--family", nargs="?", const="", default=None, metavar="REGISTRE",
+                        help="mode famille (#127) : un workspace par membre, aiguillé par l'en-tête d'identité du "
+                             "proxy ; REGISTRE = family.toml (défaut : ARC_FAMILY, puis "
+                             "~/.config/ai-running-coach/family.toml)")
     args = parser.parse_args(argv)
+    family_raw = args.family
+    if family_raw is None and not args.workspace:         # ARC_FAMILY seul active le mode ; --workspace l'emporte
+        family_raw = os.environ.get(FM.FAMILY_ENV) or None
+    if family_raw is not None:
+        if args.workspace:
+            raise ConfigError("--family et --workspace s'excluent : chaque membre a son workspace dans le registre.")
+        if args.db:
+            raise ConfigError("--db n'est pas permis avec --family : tous les membres partageraient le même index "
+                              "SQLite (mélange des données). Chaque membre a son index dans son workspace.")
+        registry = FM.load_registry(FM.resolve_registry_path(family_raw or None))
+        port = args.port if args.port is not None else int(registry.settings["port"] or DEFAULT_PORT)
+        serve(None, port, args.db, args.memory, args.today, args.listen, args.allowed_hosts, registry)
+        return 0
     workspace = I.workspace_root(args.workspace)
     port = args.port if args.port is not None else configured_port(workspace)
     serve(workspace, port, args.db, args.memory, args.today, args.listen, args.allowed_hosts)

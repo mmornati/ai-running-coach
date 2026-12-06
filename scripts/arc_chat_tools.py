@@ -16,7 +16,15 @@ from typing import Any, Optional
 # Texte renvoyé au modèle quand l'outil n'est pas exécuté.
 REFUSAL_DENY = ("Refusé : cette action n'est pas autorisée par la politique du coach "
                 "ou l'athlète l'a refusée. Ne la réessaie pas ; explique-le simplement à l'athlète.")
-REFUSAL_PENDING = "La proposition attend la confirmation de l'athlète."
+# Refus d'une commande shell PAR LA POLITIQUE : le shell n'accepte que les scripts du coach, mais
+# lister, lire ou tester l'existence d'un fichier reste permis avec les outils fichiers. « Ne la
+# réessaie pas » seul faisait abandonner toute la tâche (un /log entier perdu sur un `ls`).
+REFUSAL_SHELL = ("Refusé : le shell n'accepte que les scripts du coach (python3 scripts/… ou "
+                 "python3 skills/<skill>/scripts/…, chemin relatif, sans cd : le shell est déjà dans le "
+                 "workspace ; une commande par appel, sans redirection ni tube). Ne réessaie pas cette commande, "
+                 "mais poursuis la tâche : pour lister, lire ou vérifier qu'un fichier existe, "
+                 "utilise les outils fichiers (glob, read, list) ; pour écrire, l'outil d'écriture.")
+REFUSAL_PENDING ="La proposition attend la confirmation de l'athlète."
 
 MAX_DIFF_LINES = 40
 MAX_TEXT = 80
@@ -91,7 +99,7 @@ def fs_list_input(path: Any, pattern: Any = None, glob: Any = None) -> dict:
 
 
 def _server_label(server: str) -> str:
-    return {"garmin": "Garmin", "intervals": "intervals.icu", "strava": "Strava"}.get(server, server)
+    return {"garmin": "Garmin", "intervals": "intervals.icu", "strava": "Strava", "coros": "COROS"}.get(server, server)
 
 
 def display_input(workspace: Any, tool: str, tool_input: dict) -> dict:
@@ -376,6 +384,33 @@ def parse_unified_diff(diff_text: str) -> list:
     return out
 
 
+def shell_refusal(ctx: Any, command: str) -> str:
+    """Refus shell ; si la commande vise un script du coach sous une forme refusée (`cd … &&`, tube,
+    autre chemin), le texte donne la forme acceptée et invite à relancer UNE fois sous cette forme."""
+    hint_fn = getattr(ctx, "shell_hint", None)
+    try:
+        prefix = hint_fn(command) if callable(hint_fn) else ""
+    except Exception:                                   # noqa: BLE001 — l'indice ne doit jamais casser le refus
+        prefix = ""
+    if not prefix:
+        return REFUSAL_SHELL
+    arg_fn = getattr(ctx, "shell_refused_arg", None)
+    try:
+        arg = arg_fn(command) if callable(arg_fn) else ""
+    except Exception:                                   # noqa: BLE001
+        arg = ""
+    if arg:
+        return (f"Refusé : ce script du coach est autorisé et la forme de la commande est bonne, mais l'argument "
+                f"`{arg}` ne l'est pas (option non déclarée pour ce script, ou chemin hors du workspace, secret, "
+                f"ou sous `.arc/` ailleurs que `.arc/fit/`). Relance une fois sans cet argument ou avec un chemin "
+                f"permis (un FIT se lit sous `activities/` ou `.arc/fit/`). Si ce nouvel appel est refusé aussi, "
+                f"dis à l'athlète quel argument bloque et poursuis avec les autres outils.")
+    return (f"Refusé : forme de commande non acceptée. Ce script du coach est autorisé, relance-le une fois "
+            f"sous cette forme exacte : `{prefix} <options>` (chemin relatif, sans cd ni chaînage, sans tube "
+            f"ni redirection, seulement les options documentées du script). Si ce nouvel appel est refusé "
+            f"aussi, n'insiste pas et poursuis la tâche avec les autres outils.")
+
+
 def gate(ctx: Any, tool: str, tool_input: dict, diff: Any = None) -> tuple:
     """Politique puis approbation : renvoie (« allow » | « deny » | « pending », texte de refus).
 
@@ -386,7 +421,9 @@ def gate(ctx: Any, tool: str, tool_input: dict, diff: Any = None) -> tuple:
     if decision == "allow":
         return "allow", ""
     if decision != "ask":
-        return "deny", REFUSAL_DENY
+        if tool != "shell":
+            return "deny", REFUSAL_DENY
+        return "deny", shell_refusal(ctx, str((tool_input or {}).get("command") or ""))
     catalog = (getattr(ctx, "backend_state", None) or {}).get(CATALOG_KEY)
     result = ctx.request_approval(tool, tool_input, approval_summary(tool, tool_input, catalog),
                                   diff if diff is not None else approval_diff(tool, tool_input, catalog))
