@@ -170,7 +170,7 @@ l'HRV et la FC de repos sont datés par le **jour du réveil** (la nuit de D est
 | Pesées (#222) | `get_daily_weigh_ins` / `get_weigh_ins` | **aucun équivalent** | `queryUserInfo` ne donne que le poids du profil, jamais une pesée : le poids reste déclaré. |
 | Apports (#167), upload de parcours | `log_food`…, `upload_course` | **aucun équivalent** | Indisponibles, dits comme tels. |
 | Pace Strategy de course | — (parcours `upload_course`) | **aucun outil** (ni route, ni Pace Strategy) | Créé par l'athlète dans l'app COROS ; le `course-strategist` prépare la fiche à recopier : `python3 scripts/arc_coros_workout.py pace-strategy --plan <plan> --text` (temps cible, arrêts aux ravitos, allures par segment, mêmes temps de passage que le plan). Jamais présenté comme créé ou poussé. |
-| Outils qui AGISSENT (jamais en headless) | — | `createScheduledWorkout`, `updateScheduledWorkout`, `scheduleWorkout`, `createSingleWorkout`, `updateWorkoutDetails`, `createTrainingPlan`, `updateTrainingPlan` | Refusés par le relais en headless (`ARC_HEADLESS`) et par leur nom pour chaque exécuteur (`scripts/lib/sync_tools.sh`). |
+| Outils qui AGISSENT (jamais en headless) | — | `createScheduledWorkout`, `updateScheduledWorkout`, `scheduleWorkout`, `createSingleWorkout`, `updateWorkoutDetails`, `createTrainingPlan`, `updateTrainingPlan` | Refusés par le relais en headless (`ARC_HEADLESS`) et par leur nom pour chaque exécuteur (`scripts/arc_sync_tools.py`). |
 
 **Fonctionnalités/champs Garmin sans portage COROS — indisponibles et EXPLIQUÉS comme tels quand
 `[data].source = "coros"`, jamais devinés ou simulés :** fréquence cardiaque de récupération (HRR,

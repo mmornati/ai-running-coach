@@ -165,7 +165,7 @@ class TestRelay(unittest.TestCase):
 
     def test_write_tools_match_the_sync_deny_list(self):
         import subprocess
-        out = subprocess.run(["bash", "-c", f'. "{REPO}/scripts/lib/sync_tools.sh"; sync_write_tools coros'],
+        out = subprocess.run([sys.executable, str(REPO / "scripts/arc_sync_tools.py"), "write", "coros"],
                              capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(set(out), set(M.WRITE_TOOLS))
 
