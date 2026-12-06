@@ -83,6 +83,25 @@ jobs:
             --allowedTools "Read,Grep,Glob,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Bash(git diff:*),Bash(git log:*),mcp__github_inline_comment__create_inline_comment"
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["approve","changes"]},"summary":{"type":"string"}},"required":["verdict","summary"]}'
 
+      # L'action masque la sortie de Claude (sécurité) : un refus de l'API (clé invalide, crédits épuisés,
+      # modèle non autorisé) n'apparaissait que comme « did not return structured_output ». On affiche le
+      # seul message d'erreur du résultat final (jamais la clé, jamais le texte d'une revue réussie).
+      - name: Cause de l'échec de Claude
+        if: failure() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          [ -f "$EXECUTION_FILE" ] || exit 0
+          # Une ligne, sans « :: » ni retour à la ligne : le texte ne peut pas devenir une commande
+          # de workflow (il peut citer le contenu de la PR, non fiable).
+          jq -r '[.[] | select(.type == "result" and .is_error == true)] | last
+                 | select(. != null)
+                 | ((.result // .subtype // "erreur sans message") | tostring
+                    | gsub("[\\r\\n%]"; " ") | gsub("::"; ": :") | .[0:500]) as $msg
+                 | "::error title=Claude (API)::\($msg)"
+                   + (if .api_error_status then " (HTTP \(.api_error_status))" else "" end)' \
+            "$EXECUTION_FILE" || true
+
   approve:
     needs: review
     if: |
