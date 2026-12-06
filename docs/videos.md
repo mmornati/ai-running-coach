@@ -98,7 +98,7 @@ Le chat du tableau de bord : trace des outils, carte d'approbation, politique de
 
 ### [Tour du propriétaire](video/tableau-de-bord/index.html)
 
-Visite guidée du tableau de bord local, en lecture seule : une question par vue.
+Visite guidée du tableau de bord local, en lecture seule : une question par vue (ancien design, avant la 1.4).
 
 [Regarder](video/tableau-de-bord/index.html) · [English (1 min 26)](video/tableau-de-bord/index.html?lang=en) · [La documentation](dashboard/views.md)
 
@@ -314,6 +314,76 @@ L'agent directeur sportif : l'historique réel avant toute recherche, la faisabi
 
 </div>
 
+<div class="arc-video" markdown>
+
+[![Zéro euro pour démarrer](video/essai-gratuit/poster.jpg)](video/essai-gratuit/index.html)
+
+<span class="arc-video__meta">Étape 21 · 1 min 49</span>
+
+### [Zéro euro pour démarrer](video/essai-gratuit/index.html)
+
+Quelle IA pour le coach ? Celle que vous payez déjà, sinon l'essai gratuit OpenRouter : une option à l'installation, une connexion en un clic sans clé à copier, puis ses limites dites honnêtement (quota, confidentialité) et le passage à « 10 $ une fois ».
+
+[Regarder](video/essai-gratuit/index.html) · [English (1 min 55)](video/essai-gratuit/index.html?lang=en) · [La documentation](choisir-son-ia.md)
+
+</div>
+
+<div class="arc-video" markdown>
+
+[![Une autre montre](video/montre-coros/poster.jpg)](video/montre-coros/index.html)
+
+<span class="arc-video__meta">Étape 22 · 1 min 45</span>
+
+### [Une autre montre](video/montre-coros/index.html)
+
+Camille passe à une montre COROS : le MCP officiel par un relais local et une seule connexion pour toutes les IA, le même bilan matinal avec une récupération COROS nommée sans conversion, les séances envoyées à la montre après un « oui », la fiche Pace Strategy à recopier le jour J, et les limites dites franchement.
+
+[Regarder](video/montre-coros/index.html) · [English (1 min 49)](video/montre-coros/index.html?lang=en) · [La documentation](coros.md)
+
+</div>
+
+<div class="arc-video" markdown>
+
+[![La paire suivante](video/paire-suivante/poster.jpg)](video/paire-suivante/index.html)
+
+<span class="arc-video__meta">Étape 23 · 1 min 38</span>
+
+### [La paire suivante](video/paire-suivante/index.html)
+
+Une paire arrive en fin de vie : fiche de caractéristiques sourcée, retours de chaussant, profil d'usage, plages cibles par des règles à preuves et commande /shoes (continuité d'abord, veto médical, confort qui décide) — sans achat, sans prix, sans promesse de prévention.
+
+[Regarder](video/paire-suivante/index.html) · [English (1 min 51)](video/paire-suivante/index.html?lang=en) · [La documentation](shoes.md)
+
+</div>
+
+<div class="arc-video" markdown>
+
+[![Le nouveau roadbook](video/roadbook/poster.jpg)](video/roadbook/index.html)
+
+<span class="arc-video__meta">Étape 24 · 1 min 43</span>
+
+### [Le nouveau roadbook](video/roadbook/index.html)
+
+Le tableau de bord se lit comme le roadbook d'une course : profil du bloc, feuille de ravito du jour avec le verdict en grand, semaine sur une ligne par séance, navigation rail ou barre du bas, application installable, données qui restent chez vous.
+
+[Regarder](video/roadbook/index.html) · [English (1 min 47)](video/roadbook/index.html?lang=en) · [La documentation](dashboard/index.md)
+
+</div>
+
+<div class="arc-video" markdown>
+
+[![Votre IA, votre forfait](video/votre-ia/poster.jpg)](video/votre-ia/index.html)
+
+<span class="arc-video__meta">Étape 25 · 1 min 43</span>
+
+### [Votre IA, votre forfait](video/votre-ia/index.html)
+
+Vous payez déjà ChatGPT ou GitHub Copilot ? Utilisez-le : une option à l'installation, une connexion unique, un coût « inclus dans votre forfait », le choix explicite de la synchronisation, puis le diagnostic « Tester la connexion » quand quelque chose ne répond plus.
+
+[Regarder](video/votre-ia/index.html) · [English (1 min 52)](video/votre-ia/index.html?lang=en) · [La documentation](choisir-son-ia.md)
+
+</div>
+
 </div>
 <!-- arc-videos:end -->
 
@@ -372,3 +442,43 @@ uv run --with playwright scripts/render_video.py --episode all --burn-subs
 
 Le palier B des tests vérifie que le minutage, la galerie et les vignettes sont à jour
 (`python3 scripts/video_narration.py --check`, `python3 scripts/video_gallery.py --check`).
+
+### Captures : deux designs, deux dossiers
+
+`scripts/video_capture.py` capture un des deux designs du tableau de bord :
+
+- **`classic`** (défaut, explicite : le script force `?design=classic`) : `docs/video/shots/`, utilisé
+  par les épisodes 01 à 21. Ces captures sont **gelées** avec l'ancien design : tant qu'il existe
+  (jusqu'à la 1.5), elles se régénèrent à l'identique ; **après son retrait, ne jamais relancer
+  cette commande** sur `docs/video/shots/`.
+- **`roadbook`** (`--design roadbook`) : `docs/video/shots-roadbook/`, même format de manifeste, pour
+  les nouveaux épisodes. Les cadres `boxes` visent les sélecteurs de l'ancien design : ils sont omis
+  quand l'élément n'existe pas, à compléter épisode par épisode.
+
+```bash
+uv run --with playwright scripts/video_capture.py --design roadbook --only aujourdhui
+```
+
+### Captures de la documentation
+
+Les images de `docs/assets/dashboard/` (README, pages du tableau de bord, vignettes) sont produites
+par `scripts/docs_capture.py`, jamais à la main : workspace fictif de Camille (variante `--docs` de
+`scripts/video_demo_workspace.py`, qui ajoute un ultra de 110 km et son lendemain, des tours de
+longueur variable, du matériel à contrôler, des efforts de seuil, la trace fictive du dimanche et deux
+fichiers volontairement hors contrat), design roadbook, thème clair (sauf `sombre-forme`), 1440 px @2x sur
+ordinateur, 390×844 @2x sur téléphone, WebP `cwebp -q 82`. Une ligne de la table `SHOTS` du script
+décrit chaque image (vue, format, découpe) ; les noms de fichiers ne changent pas, aucun lien non plus.
+Les images ne portent ni la version du moteur, ni le lien « Ancien design », ni le curseur de frappe
+du coach (feuille de style ajoutée à la capture), et le serveur ne vérifie pas les mises à jour
+(`ARC_UPDATE_CHECK=off`).
+
+```bash
+brew install webp                                  # cwebp
+uv run --with playwright scripts/docs_capture.py --list                 # la table nom → vue
+uv run --with playwright scripts/docs_capture.py                        # les 46 images
+uv run --with playwright scripts/docs_capture.py --only seance,materiel # quelques-unes
+```
+
+Après un changement du design ou des vues, régénérez, regardez chaque image avant de la
+commiter et ajustez les légendes des pages qui les portent. Ne pas confondre avec les
+captures des vidéos (`docs/video/shots/`, ci-dessus).

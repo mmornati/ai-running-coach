@@ -14,12 +14,15 @@ Bibliothèque standard uniquement (CONTRIBUTING.md).
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import os
 import re
 import shlex
+import socket
 import sys
+import threading
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -38,6 +41,8 @@ SHELL_META = set(";|&$`><()\n\r\\~*?[]{}!")
 ECHO_LITERAL_RE = re.compile(r"""^echo(?:[ \t]+(?:"[^"$`\\!]*"|'[^']*'|[A-Za-z0-9_.:=+,/-]+))*$""")
 # `#` ne commence un commentaire qu'en début de mot : refusé là seulement (`fichier.md#mardi` passe).
 COMMENT_RE = re.compile(r"(^|\s)#")
+# Extensions refusées en écriture par le chat, même dans un dossier de données (fs.write).
+EXECUTABLE_SUFFIXES = (".py", ".pyc", ".pyw", ".sh", ".bash", ".zsh", ".command")
 # Entrée standard des scripts qui lisent du JSON (`[shell].stdin_scripts`, ex. arc_log.py) : deux
 # formes seulement, sans aucune expansion possible par le shell — une chaîne entre apostrophes
 # (rien n'est interprété entre ' ') ou un heredoc à délimiteur entre apostrophes (`<< 'EOF'`).
@@ -45,6 +50,9 @@ STDIN_ECHO_RE = re.compile(r"^echo[ \t]+'(?P<body>[^']*)'[ \t]*\|[ \t]*(?P<cmd>[
 STDIN_HEREDOC_RE = re.compile(
     r"^(?P<cmd>[^\n\r<]+?)[ \t]*<<[ \t]*'(?P<tag>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*\n(?P<body>.*?)\n(?P=tag)[ \t]*\n?$",
     re.S)
+
+# Catalogue de skills vu par l'agent (OpenCode, Claude Code) : liens posés par install.sh vers `skills/`.
+SKILL_CATALOG_ALIASES = (".claude/skills", ".opencode/skills")
 
 # Un argument qui se termine ainsi est traité comme un chemin même sans « / ».
 PATH_SUFFIXES = (".md", ".json", ".jsonl", ".toml", ".db", ".sqlite", ".gpx", ".fit", ".csv", ".txt",
@@ -62,6 +70,15 @@ WILDCARDS = "*?["
 BRACE_MAX_EXPANSION = 64
 BRACE_MAX_DEPTH = 3
 
+# Calendriers de courses joignables sans carte (sports-director) ; le site officiel d'une course passe par
+# `[web].unlisted_fetch`. ITRA et UTMB n'y sont pas (vie privée #62 : leurs pages portent l'indice de
+# l'athlète) : chaque consultation demande une carte.
+RACE_CALENDAR_DOMAINS = ["kikourou.net", "betrail.run", "finishers.com",
+                         "ahotu.com", "athle.fr", "jogging-plus.com", "protiming.fr"]
+# Hôtes jamais joignables, même avec une carte : réseau local de l'installation (NAS, Home Assistant…).
+LOCAL_HOST_SUFFIXES = (".local", ".lan", ".home", ".internal", ".localhost", ".localdomain", ".arpa")
+WEB_VERDICTS = ("allow", "ask", "deny")
+
 # Valeurs de repli si le fichier est absent ou incomplet : elles reproduisent
 # `config/chat-policy.toml` (le refus reste le comportement par défaut).
 DEFAULTS = {
@@ -77,38 +94,49 @@ DEFAULTS = {
                                    "python3 scripts/arc_workout_targets.py", "python3 scripts/arc_race_debrief.py",
                                    "python3 scripts/coach_doctor.py", "python3 scripts/arc_openwearables.py",
                                    "python3 skills/session-parts-analyzer/scripts/analyze_session_parts.py"],
-              "stdin_scripts": ["scripts/arc_log.py"]},
-    "web": {"fetch_domains": ["wttr.in", "overpass-api.de", "nominatim.openstreetmap.org"]},
+              "stdin_scripts": ["scripts/arc_log.py"], "arc_read_dirs": [".arc/fit"]},
+    "web": {"fetch_domains": ["wttr.in", "overpass-api.de", "nominatim.openstreetmap.org", *RACE_CALENDAR_DOMAINS],
+            "search": "allow", "unlisted_fetch": "ask"},
     "mcp": {
-        "servers": ["garmin", "intervals", "strava"],
+        "servers": ["garmin", "intervals", "strava", "coros"],
         "read_prefixes": ["get_", "count_", "list_", "download_", "get-", "list-", "check-", "explore-",
-                          "icu_get_", "icu_search_", "icu_list_"],
+                          "icu_get_", "icu_search_", "icu_list_",
+                          "query", "getActivityDetail"],
         "write_tools": ["schedule_*", "delete_*", "upload_*", "create_*", "add_*", "set_*", "log_*",
                         "update_*", "remove_*", "request_reload",
                         "connect-strava", "disconnect-strava", "star-segment",
                         "icu_create_*", "icu_update_*", "icu_delete_*", "icu_bulk_*", "icu_add_*",
-                        "icu_apply_*", "icu_duplicate_*"],
+                        "icu_apply_*", "icu_duplicate_*",
+                        "createScheduledWorkout", "updateScheduledWorkout", "scheduleWorkout",
+                        "createSingleWorkout", "updateWorkoutDetails", "createTrainingPlan",
+                        "updateTrainingPlan"],
     },
 }
 
 # Options des scripts de repli (aucun fichier de politique) : les deux premiers scripts seulement.
 DEFAULT_SCRIPTS = {
     "scripts/arc_index.py": {
-        "flags": ["--memory", "--rebuild", "--with-gps", "--assumptions", "--calibration", "--active"],
+        "flags": ["--memory", "--rebuild", "--with-gps", "--assumptions", "--calibration", "--active", "--json",
+                  "--text", "--unreferenced-photos", "--garmin-json"],
         "value_options": ["--today", "--activity", "--weeks", "--segment", "--date", "--days", "--since",
                           "--limit", "--trigger", "--outcome", "--months", "--band", "--last-pass",
-                          "--activities", "--garmin-gear", "--chat-gear", "--kit", "--sport", "--gear"],
+                          "--activities", "--garmin-gear", "--chat-gear", "--kit", "--sport", "--gear",
+                          "--lt-speed-ms", "--role", "--replace", "--phase", "--use", "--equipment", "--acute",
+                          "--known", "--until", "--format", "--distance-km", "--race-date", "--held-hours",
+                          "--held-elevation-m", "--long-run-day", "--lead-in", "--lead-in-weeks",
+                          "--kind", "--source"],
         "optional_value_options": ["--race-plan"],
-        "read_options": ["--validate", "--race-plan"],
+        "read_options": ["--validate", "--race-plan", "--compare"],
         "multi_value_options": ["--validate"],
         "output_options": ["--db"],
+        "ask_flags": ["--write", "--mark-retired"],
     },
     "scripts/arc_log.py": {
         "read_options": ["--input"],
         "output_options": ["--output"],
     },
     "scripts/arc_guardrails.py": {
-        "flags": ["--memory"], "value_options": ["--week-start", "--today"],
+        "flags": ["--memory", "--json", "--text"], "value_options": ["--week-start", "--today", "--date"],
         "read_options": ["--week"], "output_options": ["--db"],
     },
     "scripts/arc_workout_targets.py": {
@@ -164,6 +192,40 @@ def _script_rules(rules: dict) -> dict:
     return found
 
 
+RESOLVE_TIMEOUT_S = 5.0
+
+
+def resolve_host(host: str, timeout: float = RESOLVE_TIMEOUT_S) -> list:
+    """Adresses IP de `host` (résolveur du système, celui de l'outil web) ; [] si le nom ne se résout pas
+    dans `timeout` secondes (le fil de résolution, démon, est alors abandonné)."""
+    box: list = []
+
+    def run() -> None:
+        try:
+            box.append(sorted({info[4][0] for info in socket.getaddrinfo(host, None)}))
+        except (OSError, UnicodeError):
+            box.append([])
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return box[0] if box else []
+
+
+def _public_addresses(addresses: list) -> bool:
+    """Vrai si la liste est non vide et que TOUTES les adresses sont publiques (ni privée, ni boucle locale,
+    ni lien local, ni CGNAT, ni réservée)."""
+    try:
+        return bool(addresses) and all(ipaddress.ip_address(a.split("%", 1)[0]).is_global for a in addresses)
+    except ValueError:
+        return False
+
+
+def _web_verdict(value) -> str:
+    value = str(value or "").strip().lower()
+    return value if value in WEB_VERDICTS else "deny"
+
+
 def _has_wildcard(text: str) -> bool:
     return any(ch in text for ch in WILDCARDS)
 
@@ -185,8 +247,19 @@ class Policy:
         self.search_dirs = _as_list(merged["fs"].get("search_dirs")) + list(self.write_dirs)
         self.shell_prefixes = _as_list(merged["shell"].get("allowed_prefixes"))
         self.stdin_scripts = _as_list(merged["shell"].get("stdin_scripts"))
+        # Sous-dossiers de `.arc/` qu'un script peut LIRE par une option de lecture (`--fit .arc/fit/x.fit`).
+        # Jamais `.arc/chat/` (conversations, approbations), quoi que dise le fichier.
+        self.arc_read_dirs = [d for d in (str(v).strip("/").casefold()
+                                          for v in _as_list(merged["shell"].get("arc_read_dirs")))
+                              if d.startswith(".arc/") and ".." not in d.split("/")
+                              and not (d + "/").startswith(".arc/chat/")]
         self.shell_scripts = _script_rules(rules or {}) or {k: dict(v) for k, v in DEFAULT_SCRIPTS.items()}
         self.fetch_domains = [d.lower() for d in _as_list(merged["web"].get("fetch_domains"))]
+        # Verdict hors liste : une valeur inconnue vaut refus.
+        self.web_search = _web_verdict(merged["web"].get("search"))
+        # Jamais « allow » hors liste : le contrôle des adresses (`after_approval`) ne court qu'après une
+        # carte ; « allow » est donc ramené à « ask ».
+        self.unlisted_fetch = _web_verdict(merged["web"].get("unlisted_fetch")).replace("allow", "ask")
         self.mcp_servers = [s.lower() for s in _as_list(merged["mcp"].get("servers"))]
         self.mcp_read_prefixes = _as_list(merged["mcp"].get("read_prefixes"))
         self.mcp_write_tools = _as_list(merged["mcp"].get("write_tools"))
@@ -222,20 +295,32 @@ class Policy:
         if tool == "fs.write":
             return self._fs_write(tool_input)
         if tool == "shell":
+            if not self._shell_workdir_ok(tool_input.get("workdir")):
+                return "deny"
             return self._shell(str(tool_input.get("command") or ""))
         if tool == "web.fetch":
             return self._web_fetch(str(tool_input.get("url") or ""))
+        if tool == "web.search":
+            return self.web_search if str(tool_input.get("query") or "").strip() else "deny"
         if tool in ("task", "skill"):
             return "allow"
         if tool.startswith("mcp:"):
             return self._mcp(tool)
-        return "deny"           # web.search, other:*, inconnu
+        return "deny"           # other:*, inconnu
 
     def _secret(self, rel: str) -> bool:
         # Comparaison insensible à la casse des deux côtés (macOS : `.ARC` et `.arc` sont le même dossier).
         parts = [p.casefold() for p in rel.split("/") if p]
         return any(fnmatch.fnmatchcase(part, pattern.casefold())
                    for part in parts for pattern in self.secret_patterns)
+
+    def readable(self, raw: str) -> bool:
+        """Le chat pourrait-il lire ce chemin ? Même règle que `fs.read` (`_locate`), pour les scripts qui
+        rendent du texte au chat (la recherche de `arc_index.py`) : leur contrôle ne peut pas diverger."""
+        return self._locate(raw) is not None
+
+    def secret(self, rel: str) -> bool:
+        return self._secret(rel)
 
     @staticmethod
     def _in_arc(rel: str) -> bool:
@@ -301,9 +386,24 @@ class Policy:
                     return "deny"
         return self._fs_write_one(str(tool_input.get("path") or ""))
 
+    def _shell_workdir_ok(self, workdir: Any) -> bool:
+        """Les préfixes autorisés sont relatifs : ils ne valent que depuis la racine du workspace."""
+        if workdir in (None, ""):
+            return True
+        try:
+            path = Path(str(workdir))
+            if not path.is_absolute():
+                path = self.workspace / path
+            return path.resolve() == self.workspace
+        except (OSError, ValueError):
+            return False
+
     def _fs_write_one(self, raw: str) -> str:
         rel = resolve_workspace_path(self.workspace, raw)
         if rel is None or self._secret(rel) or "/" not in rel:
+            return "deny"
+        # Jamais de code exécutable dans les dossiers de données : le chat écrit des documents.
+        if rel.lower().endswith(EXECUTABLE_SUFFIXES):
             return "deny"
         return "allow" if rel.split("/", 1)[0] in self.write_dirs else "deny"
 
@@ -439,16 +539,76 @@ class Policy:
         - `… 2>&1` en fin de commande : fusionne la sortie d'erreur dans la sortie standard,
           aucune écriture de fichier ;
         - chemin absolu d'un script du workspace (`python3 /…/ws/scripts/arc_log.py`) : même
-          script que `python3 scripts/arc_log.py` (le chemin doit rester DANS le workspace).
+          script que `python3 scripts/arc_log.py` (le chemin doit rester DANS le workspace) ;
+        - `./scripts/…` et catalogue de skills vu par l'agent (`.claude/skills/…`, `.opencode/skills/…`,
+          liens posés par install.sh vers `skills/`) : ramenés à `scripts/…` / `skills/…`, seulement si
+          le fichier réel est LE MÊME que celui de la forme canonique.
         """
         command = re.sub(r"[ \t]+2>(?:&1|/dev/null)[ \t]*$", "", command)
-        match = re.match(r"^(python3[ \t]+)(/\S+)(.*)$", command, re.S)
-        if match:
+        match = re.match(r"^(python3[ \t]+)(\S+)(.*)$", command, re.S)
+        if not match:
+            return command
+        script = match.group(2)
+        if script.startswith("/"):
             root = str(self.workspace) + os.sep
-            script = os.path.normpath(match.group(2))
-            if script.startswith(root):
-                command = match.group(1) + script[len(root):] + match.group(3)
-        return command
+            normed = os.path.normpath(script)
+            if not normed.startswith(root):
+                return command
+            script = normed[len(root):]
+        while script.startswith("./"):
+            script = script[2:]
+        if ".." not in script.split("/"):
+            for alias in SKILL_CATALOG_ALIASES:
+                if script.startswith(alias + "/"):
+                    canonical = "skills/" + script[len(alias) + 1:]
+                    if self._same_file(script, canonical):
+                        script = canonical
+                    break
+        return match.group(1) + script + match.group(3)
+
+    def _same_file(self, a: str, b: str) -> bool:
+        try:
+            return (self.workspace / a).resolve() == (self.workspace / b).resolve()
+        except (OSError, ValueError):
+            return False
+
+    def _cd_workspace(self, part: str) -> bool:
+        """`cd <workspace>` (ou `cd .`) dans une chaîne : sans effet, le shell y est déjà."""
+        match = re.match(r"^cd[ \t]+([^\s'\"]+)$", part)
+        return bool(match) and not any(ch in SHELL_META for ch in match.group(1)) \
+            and self._shell_workdir_ok(match.group(1))
+
+    def _arc_readable(self, rel: str) -> bool:
+        low = rel.casefold()
+        return any(low.startswith(d + "/") for d in self.arc_read_dirs)
+
+    def shell_refused_arg(self, command: str) -> str:
+        """Argument qui fait refuser une commande dont la FORME est bonne (script autorisé, sans
+        métacaractère), sinon "". Comme `shell_hint` : texte de refus seulement, aucune décision."""
+        command = self._normalize_command(command.strip())
+        if not command or any(ch in SHELL_META for ch in command) or COMMENT_RE.search(command):
+            return ""
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return ""
+        for prefix in self.shell_prefixes:
+            head = prefix.split()
+            if head and words[:len(head)] == head:
+                return self._scan_args(head[-1], words[len(head):])[1]
+        return ""
+
+    def shell_hint(self, command: str) -> str:
+        """Forme acceptée d'un script de la liste blanche cité dans une commande refusée, sinon "".
+
+        Sert uniquement au texte de refus renvoyé au modèle (aucune décision n'en dépend) : le modèle
+        relance alors le script sous la bonne forme au lieu d'abandonner (`cd … && python3 .claude/skills/…`).
+        """
+        for prefix in self.shell_prefixes:
+            script = prefix.split()[-1] if prefix.split() else ""
+            if script and re.search(r"(^|[\s/])" + re.escape(script.rsplit("/", 1)[-1]) + r"(\s|$)", command):
+                return prefix
+        return ""
 
     def _chain(self, command: str) -> Optional[list]:
         """`a && b`, `a; echo "---"; b` → [a, echo, b] ; None si ce n'est pas une chaîne simple.
@@ -471,7 +631,10 @@ class Policy:
         chain = self._chain(command)
         if chain is not None:
             # Chaque maillon doit passer seul ; le plus prudent l'emporte (deny > ask > allow).
-            verdicts = ["allow" if ECHO_LITERAL_RE.match(p) else self._shell(p) for p in chain]
+            if all(ECHO_LITERAL_RE.match(p) or self._cd_workspace(p) for p in chain):
+                return "deny"                               # rien du coach à exécuter
+            verdicts = ["allow" if ECHO_LITERAL_RE.match(p) or self._cd_workspace(p) else self._shell(p)
+                        for p in chain]
             return "deny" if "deny" in verdicts else "ask" if "ask" in verdicts else "allow"
         inner = self._stdin_command(command)
         if inner is not None:
@@ -500,6 +663,10 @@ class Policy:
 
     def _shell_args(self, script: str, args: list) -> str:
         """Chaque option doit être connue du script ; chaque chemin reste dans le workspace."""
+        return self._scan_args(script, args)[0]
+
+    def _scan_args(self, script: str, args: list) -> tuple:
+        """(verdict, argument refusé) : l'argument ne sert qu'au texte de refus (`shell_refused_arg`)."""
         rules = self.shell_scripts.get(script, {})
         flags = set(rules.get("flags", [])) | set(COMMON_FLAGS)
         outputs = set(rules.get("output_options", []))
@@ -523,7 +690,7 @@ class Policy:
                 if name in flags and not eq:
                     continue
                 if name not in valued:
-                    return "deny"                           # option inconnue : refusée
+                    return "deny", name                     # option inconnue : refusée
                 kind = "write" if name in outputs else "read" if name in reads else "plain"
                 values: list = []
                 if eq:
@@ -537,23 +704,25 @@ class Policy:
                 elif i < len(args):
                     values, i = [args[i]], i + 1
                 else:
-                    return "deny"
+                    return "deny", name
                 # Jamais de valeur qui commence par « - » : argparse la lirait comme une autre option
                 # (ou l'avalerait) et la politique ne verrait plus ce qui s'exécute vraiment.
                 if any(v.startswith("-") for v in values):
-                    return "deny"
+                    return "deny", name
             else:
                 values, kind = [token], "plain"
-            if not all(self._shell_value(v, kind) for v in values):
-                return "deny"
-        return verdict
+            for v in values:
+                if not self._shell_value(v, kind):
+                    return "deny", v
+        return verdict, ""
 
     @staticmethod
     def _option_like(token: str) -> bool:
         return token.startswith("-") and token != "-"
 
     def _shell_value(self, value: str, kind: str) -> bool:
-        """Argument acceptable ? Les chemins restent dans le workspace, hors secrets et `.arc/`."""
+        """Argument acceptable ? Les chemins restent dans le workspace, hors secrets et `.arc/`
+        (sauf, pour une option de LECTURE, les sous-dossiers de `[shell].arc_read_dirs`)."""
         if value == "" and kind == "plain":
             return True
         if value.startswith("/"):
@@ -574,8 +743,10 @@ class Policy:
         if not pathlike:
             return True
         rel = resolve_workspace_path(self.workspace, value)
-        if rel is None or self._secret(rel) or self._in_arc(rel):
+        if rel is None or self._secret(rel):
             return False
+        if self._in_arc(rel):                               # cible réelle : un lien vers `.arc/chat/` reste refusé
+            return kind == "read" and self._arc_readable(rel)
         if kind == "write":                                 # sortie : uniquement les dossiers de données
             return "/" in rel and rel.split("/", 1)[0] in self.write_dirs
         return True
@@ -583,7 +754,8 @@ class Policy:
     # -- web -------------------------------------------------------------------------
 
     def _web_fetch(self, url: str) -> str:
-        """http(s) sans identifiants, sans encodage dans l'hôte, hôte ASCII, port par défaut, domaine listé."""
+        """http(s) sans identifiants, sans encodage dans l'hôte, hôte ASCII, port par défaut ; domaine listé
+        → allow, autre nom public → `[web].unlisted_fetch`, adresse IP ou nom local → deny."""
         if not url or url != url.strip() or "\\" in url or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
             return "deny"
         try:
@@ -601,7 +773,39 @@ class Policy:
         host = (parts.hostname or "").lower()
         if not re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", host) or ".." in host:
             return "deny"
-        return "allow" if any(host == d or host.endswith("." + d) for d in self.fetch_domains) else "deny"
+        if any(host == d or host.endswith("." + d) for d in self.fetch_domains):
+            return "allow"
+        # Hors liste : jamais une IP littérale (10.0.0.x, 127.0.0.1, entier décimal, octet hexadécimal
+        # `0x7f`…), un nom sans point (`localhost`, `nas`), trop long, ni un suffixe de réseau local ; le
+        # reste suit `[web].unlisted_fetch`. Aucune résolution DNS ici : elle enverrait au résolveur un nom
+        # choisi par le modèle AVANT la carte (`<donnée>.attaquant.com`) — voir `after_approval`.
+        labels = host.split(".")
+        if len(labels) < 2 or len(host) > 253 or any(len(label) > 63 for label in labels) \
+                or host.endswith(LOCAL_HOST_SUFFIXES) \
+                or any(re.fullmatch(r"[0-9]+|0x[0-9a-f]*", label) for label in labels):
+            return "deny"
+        return self.unlisted_fetch
+
+    def _listed_host(self, url: str) -> bool:
+        host = (urlsplit(url).hostname or "").lower()
+        return any(host == d or host.endswith("." + d) for d in self.fetch_domains)
+
+    def after_approval(self, tool: str, tool_input: dict) -> bool:
+        """Dernier contrôle d'un appel que l'athlète vient d'approuver (carte ou reprise) : un `web.fetch`
+        hors liste n'est exécuté que si son nom se résout, et UNIQUEMENT vers des adresses publiques
+        (`10.0.0.48.nip.io` → refus). Résolution après le consentement seulement, par le résolveur du
+        système (celui de l'outil web) ; un changement de réponse DNS entre ce contrôle et l'appel
+        (rebinding) reste hors de portée de la politique."""
+        if tool != "web.fetch":
+            return True
+        url = str((tool_input or {}).get("url") or "")
+        try:
+            if self._listed_host(url):
+                return True
+            host = (urlsplit(url).hostname or "").lower()
+        except ValueError:
+            return False
+        return bool(host) and _public_addresses(resolve_host(host))
 
     # -- mcp -------------------------------------------------------------------------
 

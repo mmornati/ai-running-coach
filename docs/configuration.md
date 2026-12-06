@@ -104,7 +104,7 @@ stale_after_h = 36   # au-delà, les données sont dites périmées
 
 | Valeur | Effet |
 |---|---|
-| `primary` | Défaut : la santé vient de `[data].source` (Garmin, intervals.icu, rien avec Strava). Comportement inchangé. |
+| `primary` | Défaut : la santé vient de `[data].source` (Garmin, intervals.icu, COROS, rien avec Strava). Comportement inchangé. |
 | `openwearables` | Santé lue depuis une instance Open Wearables auto-hébergée, en lecture seule. **Jamais** pour des données Garmin. **Disponible à l'installation** (`./install.sh --health-source openwearables --ow-url … --ow-provider …`, [Installation](open-wearables.md#installation), #220) et contrôlée par `/coach-doctor` ; lue par `coach`, `medical` et `/garmin-daily-sync` pour le bilan matinal (#221) : un seul appel par jour, aucun outil santé Garmin, score natif nommé et jamais converti ([Le bilan matinal avec Open Wearables](open-wearables.md#le-bilan-matinal-avec-open-wearables)). |
 
 Une valeur invalide donne `primary` et un avertissement ; un `provider` `garmin`
@@ -194,7 +194,8 @@ n'est exposé et aucun agent n'en parle. `garmin` ajoute à la liste blanche `GA
 les outils `get_menstrual_data_for_date` et `get_menstrual_calendar_data` — **relancez
 `./install.sh`** après le changement (ou installez avec `--cycle-tracking garmin`, qui écrit la
 clé) ; `intervals` lit le champ `menstrualPhase` d'intervals.icu, `manual` la déclaration via
-`/log`. Avec `[data].source = "strava"` (#164), seul `manual` a un effet : Strava n'expose
+`/log`, `coros` (avec `[data].source = "coros"`) l'outil `queryMenstruationCycles` du MCP COROS.
+Avec `[data].source = "strava"` (#164), seul `manual` a un effet : Strava n'expose
 aucune donnée de cycle. Le cycle n'est qu'un **contexte** de lecture du bilan matinal : jamais une règle, jamais un
 diagnostic, jamais un assouplissement d'un verdict rouge.
 
@@ -217,12 +218,37 @@ pousser l'apport vers le journal alimentaire et l'hydratation de Garmin Connect 
 exige un « oui » explicite, n'a jamais lieu en headless (`/garmin-daily-sync`) et reste idempotente.
 Les outils ne sont ajoutés à la liste blanche qu'à l'installation : **relancez `./install.sh`**
 après le changement (ou installez avec `--nutrition-sync ask`, qui écrit la clé). Indisponible avec
-`[data].source = "intervals"` ou `"strava"`, et en mode passerelle `--use-leanproxy` (refusé : les écritures n'y
+`[data].source = "intervals"`, `"strava"` ou `"coros"`, et en mode passerelle `--use-leanproxy` (refusé : les écritures n'y
 sont pas filtrables en headless). Une seule source de vérité par jour (fichiers du dépôt **ou** journal
 Garmin, jamais les deux) : voir [Apports vers Garmin](nutrition-garmin.md).
 
 !!! warning "Une valeur invalide ne casse rien"
     Une valeur hors de `off`/`ask` est traitée comme `off`, avec un avertissement.
+
+## L'export vers Vanoor (Apple Watch) — `[vanoor]`
+
+```toml
+[vanoor]
+export = "off"      # off (défaut) | on
+output_dir = ""     # vide = exports/vanoor/ dans le workspace
+```
+
+**Opt-in strict.** À `off` (défaut, clé absente ou valeur inconnue), aucun fichier n'est écrit et
+aucun agent n'en parle. Rien à réinstaller pour l'activer : demandez-le au coach (« active l'export
+Vanoor », pris en charge par `/coach-setup`) ou écrivez la section à la main. `on` : à chaque validation de semaine, le coach écrit les séances de course
+au format de l'app [Vanoor](https://vanoor.app) (`weeks/semaine-<lundi>.vanoor` : étapes, plages FC et
+allures personnelles, répétitions) ; le stratège de course y écrit aussi le plan de course, dans `races/` (une
+étape par segment, allure du scénario, rappel à chaque ravito). Rien n'est poussé : vous importez le
+fichier dans l'app iPhone (*Mes séances → + → Importer des séances*), qui l'envoie à la montre.
+Voir [Export Vanoor](skills/vanoor-export.md).
+
+- **`output_dir`** : un dossier synchronisé avec l'iPhone évite la copie à la main — par exemple
+  le dossier iCloud Drive de votre ordinateur (`"~/iCloudDrive/Vanoor"`, ou le chemin Windows vu depuis
+  WSL). Un chemin relatif part du workspace.
+- **Retour des séances** : Vanoor enregistre dans Apple Santé. Pour que le coach récupère le FIT
+  complet, faites remonter Apple Santé vers intervals.icu (Intervals.icu Companion ou HealthFit)
+  plutôt que par Strava (les activités importées de Strava n'ont pas de FIT). La structure de la
+  séance (étapes) ne revient pas : un seul tour.
 
 ## Le home trainer — `[home_trainer]`
 
@@ -252,6 +278,24 @@ dans la semaine (`virtual_route`). Voir [Parcours MyWhoosh](skills/mywhoosh-rout
   pas de puissance ; les re-extraire avec `python3 skills/fit-download/scripts/download_fit.py
   --refresh-dynamics` (ou les re-télécharger avec `--json --overwrite`).
 
+## La montre COROS — `[coros]`
+
+```toml
+[coros]
+mcp = "off"   # off (défaut) | relay
+```
+
+| Valeur | Effet |
+|---|---|
+| `off` | Défaut : aucun serveur installé, aucun agent ne parle de COROS. |
+| `relay` | `./install.sh --coros` déclare le serveur MCP `coros` dans la configuration de chaque IA : un relais local (`scripts/arc_coros_mcp.py`) vers le MCP officiel de COROS. Vous vous connectez **une seule fois** (`python3 scripts/arc_coros_auth.py login`, interactif, jamais en headless) ; les jetons restent dans `~/.config/ai-running-coach/coros/` (mode 600), jamais affichés. |
+
+Écrite par `install.sh` (`--coros` pose `relay`, `--no-coros` revient à `off`, `--source coros` implique `relay`).
+Avec une autre source de données, COROS se lit seulement dans la session, sans persistance
+automatique ; avec `[data].source = "coros"` ([voir plus bas](#la-source-de-donnees-datasource-68)), COROS devient la
+source primaire, comme Garmin : activités, FIT, bilan matinal, séances envoyées à la montre,
+surveillance (`[sync].mode = "watch"`). Détail : [Montres COROS](coros.md).
+
 ## Quelle source pour mon appareil ?
 
 Deux questions distinctes : d'où viennent **vos séances** (`[data].source`, voir la
@@ -264,7 +308,7 @@ synchronisés par Intervals.icu viennent de sa
 | Appareil | Entraînement (`[data].source`) | Santé du bilan matinal | Remarque |
 |---|---|---|---|
 | Garmin | `garmin` (direct) | Garmin | référence du projet ; jamais via Open Wearables (programme développeur réservé aux entités légales : `garmin-api-integration.mdx` d'Open Wearables, voir [l'audit](open-wearables.md)) ; intégration directe décrite dans [Configuration Garmin](garmin-setup.md) |
-| COROS | `intervals` | Intervals.icu (si synchronisée) | MCP officiel audité, hors périmètre : [Montres COROS](coros.md) |
+| COROS | `coros` (`./install.sh --source coros`) | COROS (HRV, FC de repos, sommeil, récupération COROS) | MCP officiel de COROS, sans compte tiers : activités, FIT, bilan matinal, séances envoyées à la montre, renforcement, surveillance : [Montres COROS](coros.md) |
 | Suunto | `intervals` | Intervals.icu | l'API cloud de Suunto n'est pas ouverte aux particuliers ([FAQ Suunto](https://apizone.suunto.com/faq), relue le 10 octobre 2026) |
 | Polar | `intervals` | Intervals.icu ; Open Wearables (Nightly Recharge) | Polar est listée sur la page bien-être d'Intervals.icu (relue le 10 octobre 2026) ; accès libre-service et scores Nightly Recharge : `polar-api-integration.mdx` d'Open Wearables ([audit](open-wearables.md)) |
 | Huawei, Amazfit | `intervals` | Intervals.icu | listés sur la page bien-être d'Intervals.icu ; non testé ici |
@@ -281,17 +325,18 @@ capacités et limites de chaque fournisseur : [Open Wearables (audit)](open-wear
 
 ```toml
 [data]
-source = "garmin"   # garmin (défaut) | intervals | strava
+source = "garmin"   # garmin (défaut) | intervals | strava | coros
 ```
 
-Écrite automatiquement par `./install.sh --source garmin|intervals|strava` — voir
+Écrite automatiquement par `./install.sh --source garmin|intervals|strava|coros` — voir
 [Configuration Garmin](garmin-setup.md),
-[Configuration Intervals.icu](intervals-setup.md) et
-[Configuration Strava](strava-setup.md). Change les outils MCP
+[Configuration Intervals.icu](intervals-setup.md),
+[Configuration Strava](strava-setup.md) et
+[Montres COROS](coros.md). Change les outils MCP
 appelés par `coach`/`medical`/`garmin-daily-sync` pour les activités, la
 santé et le calendrier planifié (table de correspondance complète dans
-`AGENTS.md`). Sans montre Garmin, `intervals` ouvre le projet aux données
-COROS/Suunto/Polar/Apple synchronisées sur Intervals.icu.
+`skills/data-source-mapping/SKILL.md`). Sans montre Garmin, `intervals` ouvre le projet aux données
+Suunto/Polar/Apple synchronisées sur Intervals.icu (COROS : [Montres COROS](coros.md)).
 
 !!! warning "Fonctionnalités indisponibles avec `intervals`"
     Le score de readiness algorithmique de Garmin, le téléchargement FIT (et
@@ -306,6 +351,13 @@ COROS/Suunto/Polar/Apple synchronisées sur Intervals.icu.
     n'y a ni calendrier ni push de séances. En revanche les flux par seconde alimentent les KPI
     du FIT (zones, GAP, découplage, VAM…) via `download_fit.py --source strava`. Prérequis :
     Node.js 18+. Détail dans [Configuration Strava](strava-setup.md).
+
+!!! info "Avec `coros` (#168)"
+    Comme Garmin : activités, FIT et KPI fins, bilan matinal complet (HRV, FC de repos et
+    **récupération COROS**, toujours nommée ainsi, jamais convertie en Training Readiness),
+    séances envoyées à la montre, surveillance (`[sync].mode = "watch"`). Indisponibles :
+    FC de récupération (HRR), matériel par séance, pesées, poussée des apports,
+    upload de parcours, suppression d'une séance planifiée. Détail dans [Montres COROS](coros.md).
 
 ## Le style de coaching — `[coaching]`
 
@@ -466,17 +518,18 @@ severity_r4_monotony_projected = "warn"
 severity_r5_quality_after_red = "block"
 severity_r6_long_run_share = "warn"
 severity_r7_consecutive_quality = "warn"
+severity_r8_session_spike = "warn"
 ```
 
-Chaque règle (R1 à R7) a sa propre clé `severity_<id>` — seule R5 (qualité
+Chaque règle (R1 à R8) a sa propre clé `severity_<id>` — seule R5 (qualité
 après un verdict santé rouge) bloque par défaut, les autres sont `warn`. Le
 détail de chaque règle (R2 : hausse de volume, R3 : hausse de D+, R4 :
 monotonie de Foster, R6 : part de la plus longue sortie, R7 : deux séances de
-qualité rapprochées) est dans [Les garde-fous](guardrails.md#les-sept-regles).
+qualité rapprochées, R8 : pic de charge d'une séance) est dans [Les garde-fous](guardrails.md#les-regles).
 
 Le moteur de garde-fous déterministe ([`scripts/arc_guardrails.py`](guardrails.md))
 est un second avis purement calculé, consulté par le coach avant d'écrire une
-semaine et avant de la pousser au calendrier Garmin. Chaque règle (R1 à R7) a son
+semaine et avant de la pousser au calendrier Garmin. Chaque règle (R1 à R8) a son
 seuil et sa sévérité propres — voir [la page dédiée](guardrails.md) pour le détail,
 les sources et le format de sortie.
 
@@ -525,6 +578,29 @@ une douleur sévère. Une valeur hors plage (ex. `pain_score_threshold = 15`,
 `pain_window_days = 0.5`) retombe sur son défaut avec un avertissement sur
 stderr, jamais silencieusement.
 
+## Les validations de Claude Code — `[permissions]`
+
+Dans une session Claude Code **interactive**, le coach demandait une approbation pour chaque appel
+d'outil Garmin et chaque URL. `install.sh` écrit désormais dans `<workspace>/.claude/settings.json`
+les règles qui évitent ces validations répétées (vos propres règles sont conservées) :
+
+- **toujours autorisés** : les lectures (Garmin, intervals.icu, Strava, COROS), les dossiers de données
+  (`activities`, `medical`, `nutrition`, `planning`, `rapports`, `gear`) et les scripts du moteur ;
+- **toujours soumis à approbation** : suppressions, téléchargements de fichiers et options
+  `--write` / `--apply` des scripts ;
+- **réglables** : les écritures distantes et le web.
+
+```toml
+[permissions]
+remote_writes = "ask"   # "allow" : programmer / envoyer des séances sans prompt Claude Code
+web = "open"            # "domains" : liste de domaines sportifs seulement ; "ask" : approbation à chaque URL
+```
+
+Mettez la valeur dans `config/workspace.user.toml`, puis relancez `install.sh`. Avec `remote_writes =
+"allow"`, le coach confirme toujours dans la conversation avant de pousser vers Garmin (règle du projet) ;
+seul le second prompt de Claude Code disparaît. `web = "open"` laisse le modèle consulter n'importe quel
+site : une page web piégée pourrait lui souffler une requête ; choisissez `domains` si cela vous gêne.
+
 ## Le tableau de bord — `[dashboard]`
 
 ```toml
@@ -546,6 +622,7 @@ Conteneur lancé par `install.sh` (`--dashboard-docker`, voir
 | `docker` | `off` (réponse « non », ou désactivé) \| `local` (`127.0.0.1:<port>`) \| `traefik`. Absente : la question est posée au prochain `./install.sh` en terminal, si Docker est présent. |
 | `docker_host` | Avec `traefik` : adresse servie (défaut `coach.localhost`). |
 | `docker_auth` | Avec `traefik` : middleware d'authentification. Vide seulement si Traefik ne publie ses ports que sur `127.0.0.1`. |
+| `map_tiles`, `map_attribution` | Fond de carte de la page séance (modèle d'URL de tuiles raster `{z}/{x}/{y}`, en https) et son attribution. Vide = aucune tuile, trace seule (hors ligne). Relancer le tableau de bord après modification. |
 | `docker_network`, `docker_entrypoint` | Avec `traefik` : réseau et point d'entrée, détectés sur le conteneur Traefik. |
 
 ## La langue — `[language]`
@@ -568,19 +645,42 @@ réglée ici.
 ## La synchronisation — `[sync]`
 
 `scripts/daily-sync.sh` lit ces clés à **chaque** exécution (pas de réinstallation du cron
-pour les changer, sauf `mode`/`times`, voir [Le coach dans la poche](mobile.md)).
+pour les changer, sauf `mode`, `times` et `watch_interval_min`, voir [Le coach dans la poche](mobile.md)).
 
 | Clé | Effet |
 |---|---|
+| `mode` | `"schedule"` (défaut) : le LLM tourne aux heures de `times`. `"watch"` : `scripts/watch.py` sonde Garmin ou COROS sans LLM et ne lance la synchronisation que s'il y a du neuf ([Le coach dans la poche](mobile.md)). Réinstaller avec `./install.sh --daily-sync` après un changement. |
+| `times` | Heures locales de lancement en mode `schedule` (défaut `["07:15", "14:15"]`). |
+| `watch_interval_min`, `settle_min`, `min_gap_min`, `max_runs_per_day`, `fallback_times` | Mode `watch` : intervalle de sondage (1 à 59 min), délai après le dernier envoi de la montre, écart minimal entre deux runs, plafond quotidien, filet de sécurité (`[]` le désactive). Défauts dans `config/workspace.toml`. |
+| `lookback_days` | Jours vérifiés à chaque run (aujourd'hui inclus) : seuls les fichiers manquants sont récupérés. |
+| `git_autocommit` | `false` (défaut). `true` : commit + push du workspace après chaque run, s'il est un dépôt versionné ([Votre workspace privé](workspace.md)). |
 | `runner` | `"claude"` (défaut) \| `"codex"` \| `"copilot"` \| `"opencode"` \| `"gemini"` \| `"cursor"`. L'application macOS sélectionne automatiquement l'assistant choisi. |
 | `model` | Pour `opencode` en mode API, identifiant `fournisseur/modèle` (ex. `openrouter/deepseek/deepseek-v4.1-flash`). Sans modèle ni clé API, OpenCode réutilise le fournisseur connecté. Optionnel pour `claude` en mode API. |
 | `base_url` | Point d'accès d'une API compatible OpenAI autre qu'OpenRouter (runner `opencode`). |
 | `api_key_env` | **Nom** de la variable qui porte la clé, lue dans `~/.config/ai-running-coach/llm.env` (mode 600). Non vide = mode API, facturé au token ; vide (défaut) = abonnement. Jamais la clé elle-même. |
-| `daily_budget_eur` | Plafond de dépense quotidien (défaut `0.5`), appliqué seulement quand le runner rapporte son coût (`opencode`, `claude` en mode API). Atteint : run sauté, une notification par jour. |
+| `daily_budget_eur` | Plafond de dépense quotidien (défaut `0.5`), appliqué seulement quand le runner rapporte son coût (`opencode`, `claude` en mode API). Atteint : run sauté, une notification par jour. **Ignoré sur un abonnement ChatGPT/Copilot** (rien n'est facturé au jeton). |
+| `opencode_data_dir` | Magasin d'authentification OpenCode dédié au coach (abonnement ChatGPT/Copilot, [voir plus bas](#chat-et-sync-sur-un-abonnement-chatgpt-ou-copilot)). Vide ou absent (défaut) = comportement historique. |
 
-`./install.sh --llm openrouter|anthropic|openai` écrit ces clés (et `[chat]`) ;
+`./install.sh --llm openrouter|openrouter-free|anthropic|openai|chatgpt|copilot` écrit ces clés (et `[chat]`) ; `--connect` (interactif) obtient la clé OpenRouter (aussi avec `openrouter-free`) par OAuth et l'écrit dans `llm.env`, ou, avec `--llm chatgpt|copilot`, connecte votre abonnement ([Choisir son IA](choisir-son-ia.md)) ; `--sync-subscription` met aussi la synchronisation sur l'abonnement (`--no-sync-subscription` ne la touche jamais, même sur une installation neuve) ;
+`--llm openrouter-free` (essai gratuit, [limites et confidentialité](choisir-son-ia.md#essai-gratuit)) utilise la même clé, un modèle `:free` (`--model` doit finir par `:free`), n'écrit aucun budget en euros et propose `[sync].mode = "watch"` **seulement si vous n'avez pas déjà posé `[sync].mode`** dans `workspace.user.toml` (jamais écrasé), puis réinstalle le planificateur s'il existe déjà. Le mode reste `"watch"` si vous changez ensuite de fournisseur (l'installation le rappelle ; `mode = "schedule"` pour revenir) ;
+`python3 scripts/arc_llm.py sync anthropic|openrouter|openrouter-free|openai|claude-subscription` change **la synchronisation seule** (ces cinq clés, rien d'autre ; refus si la clé manque dans `llm.env` ; sans réinstallation), voir [Changer l'IA de la synchronisation](choisir-son-ia.md#changer-lia-de-la-synchronisation) ;
 `./install.sh --sync-runner CLI` choisit l'assistant headless et `./install.sh --sync-budget EUR` écrit `daily_budget_eur`. Détails, budget et données de
 santé : [Synchronisation sur OpenRouter](mobile.md#synchronisation-sur-openrouter-ou-toute-api-compatible-openai).
+
+## Les identifiants du workspace — `[credentials]` (#127)
+
+Écrite par `install.sh` (jamais à la main), seulement quand vous passez `--garmin-tokens` ou `--intervals-dir`
+(plusieurs workspaces sous le même utilisateur, [voir Plusieurs workspaces](workspace.md#plusieurs-workspaces-et-plusieurs-athletes)) :
+
+| Clé | Effet |
+|---|---|
+| `garmin_tokens` | Dossier des jetons Garmin de CE workspace (`GARMINTOKENS` du `.mcp.json`). |
+| `intervals_dir` | Dossier des identifiants intervals.icu de CE workspace. |
+
+Ce sont des **chemins**, jamais un secret. `[credentials]` est la **mémoire de l'installation** : elle permet à
+une réinstallation sans option de retrouver ces dossiers. À l'exécution, la résolution (`arc_credentials` :
+`coach_doctor`, `garmin_watch`, `download_fit`) lit le `.mcp.json` du workspace, que l'installation
+maintient d'accord avec cette section. Sans option, aucune section `[credentials]` n'est écrite.
 
 ## Le chat avec le coach — `[chat]`
 
@@ -593,13 +693,15 @@ défaut. Installé par `./install.sh --chat` (`scripts/coach-chat.sh`).
 | `backend` | `"claude"` (Claude Agent SDK, `pip install -U 'claude-agent-sdk>=0.2.121'`) \| `"opencode"` (OpenRouter, OpenAI, Mistral, Ollama…). |
 | `model` | Défaut `claude-sonnet-5-5`. Backend `opencode` : `fournisseur/modèle`. |
 | `base_url` | Backend `opencode` + API compatible OpenAI autre qu'OpenRouter. |
-| `api_key_env` | Nom de la variable de `llm.env` (défaut `ANTHROPIC_API_KEY`). |
+| `api_key_env` | Nom de la variable de `llm.env` (défaut `ANTHROPIC_API_KEY`). Vide avec un abonnement ChatGPT/Copilot. |
+| `opencode_data_dir` | Magasin d'authentification OpenCode dédié au coach, utilisé comme `XDG_DATA_HOME` par le chat ([voir plus bas](#chat-et-sync-sur-un-abonnement-chatgpt-ou-copilot)). Vide ou absent (défaut) = chat isolé sous `.arc/chat/opencode/xdg`, comme avant. |
 | `port`, `listen` | Port (8766) et interface d'écoute (`127.0.0.1`). |
 | `auth` | `"local"` (boucle locale seulement) \| `"proxy"` (identité transmise par le SSO du reverse proxy). |
 | `auth_header`, `allowed_users`, `trusted_proxies`, `allowed_hosts` | Mode `proxy` : en-tête d'identité (`X-authentik-username`, Authelia : `Remote-User`), utilisateurs admis (vide = tous), adresses source de Traefik (IP, réseau CIDR ou nom d'hôte résolu par le DNS — ex. le conteneur `traefik`), hôtes acceptés. Voir `deploy/chat/traefik/README.md`. |
 | `public_url` | URL publique du tableau de bord, requise pour les boutons ntfy. |
 | `daily_budget_eur`, `usd_eur_rate` | Plafond de dépense quotidien (défaut `2.0`) ; conversion USD → EUR (`0.92`). Le reste du jour est réservé par tour en cours (une conversation simultanée est refusée tant qu'il est réservé). |
 | `turn_budget_max_eur` | Plafond de dépense d'un tour (défaut `1.0` €) ; le reste du budget du jour reste disponible pour une autre conversation ou une approbation tardive. `0` = un tour peut réserver tout le reste du jour. |
+| `upload_max_bytes` | Taille maximale (octets) d'une pièce jointe envoyée par le bouton 📎 du chat (défaut `20971520`, soit 20 Mo ; GPX, TCX, FIT, JPEG, PNG, WebP). Une valeur nulle ou négative retombe sur 20 Mo. Les messages texte restent plafonnés à 64 Ko. En mode famille, le proxy du tableau de bord relaie au plus 64 Mio, quel que soit ce réglage. Voir [Pièces jointes](dashboard/chat.md#pieces-jointes). |
 | `max_turns`, `rate_limit_per_min` | Tours d'agent par message (30) ; tours par minute et par utilisateur (6). |
 | `approval_wait_s`, `approval_ttl_s` | Attente en cours de tour d'une approbation (600 s) ; durée de vie d'une proposition en attente (86400 s). |
 | `ntfy_approvals`, `ntfy_quick_approve`, `ntfy_token_ttl_s` | Notification d'approbation (bouton « Ouvrir »), boutons « Appliquer / Refuser » à jetons à usage unique, durée de vie des jetons (1800 s). **Les boutons rapides ne sont envoyés que si `[notifications].ntfy_token_file` est renseigné** (sujet ntfy à accès contrôlé) : le jeton voyage dans la notification, donc tout abonné d'un sujet public pourrait approuver. Sans ce fichier, seul « Ouvrir » part, avec un avertissement dans le journal. **Le fichier ne garantit pas que le sujet est protégé en lecture** : il faut des ACL de lecture côté ntfy (`auth-default-access: deny-all` + un utilisateur avec droits de lecture/écriture), sinon mettre `ntfy_quick_approve = false`. |
@@ -612,6 +714,32 @@ commentaires `: ping` du flux SSE, 15 s), `ARC_OPENCODE_TRACE` (fichier où reco
 d'OpenCode — contenu des échanges compris : diagnostic seulement, fichier à supprimer ensuite).
 `./install.sh --chat-budget EUR` écrit `daily_budget_eur`. Le diagnostic :
 `python3 scripts/coach_doctor.py --check llm_config` (et `chat_service`, `opencode_cli`).
+
+### Chat et sync sur un abonnement ChatGPT ou Copilot
+
+`./install.sh --llm chatgpt` (ou `copilot`) règle le **chat** (`backend = "opencode"`, `api_key_env = ""`,
+modèle du catalogue `python3 scripts/arc_llm.py providers`, **`opencode_data_dir`**) ; la **synchronisation**
+(`runner = "opencode"`, mêmes clés dans `[sync]`) n'est réglée que sur une installation neuve (aucune installation antérieure) ou avec
+`--sync-subscription` (`--no-sync-subscription` l'interdit). Le même chemin est posé dans `[chat]` et dans `[sync]`
+(`~/.local/share/ai-running-coach/opencode`, mode 700, hors dépôt et hors du dossier de données ; un chemin
+relatif est résolu depuis le workspace). Deux clés,
+une par section, comme le reste de la configuration ; l'installation les pose ensemble. Le chat et la
+synchronisation partagent alors la même connexion.
+
+Le magasin n'est utilisé que si **tout** ceci est vrai : la clé est renseignée, `api_key_env` et `base_url`
+sont vides, et le modèle commence par `openai/` (ChatGPT) ou `github-copilot/` (Copilot). Sinon, ou clé
+absente, rien ne change : chat isolé, synchronisation sur le magasin global d'OpenCode. Pour revenir à une
+API, `./install.sh --llm openrouter` (la clé reste inerte).
+
+- Le chat n'isole que `XDG_CONFIG_HOME`, `XDG_STATE_HOME` et `XDG_CACHE_HOME` ; `XDG_DATA_HOME` pointe sur
+  le magasin (`auth.json` partagé). Chaque usage garde sa propre base de sessions (`OPENCODE_DB` : sous
+  `.arc/chat/opencode/` pour le chat, `.arc/sync/` pour la synchronisation).
+- `./install.sh --llm <autre fournisseur>` vide `opencode_data_dir` dans `[chat]` et `[sync]` (avec
+  l'avertissement « ancien → nouveau »).
+- `scripts/arc_llm.py login chatgpt|copilot` écrit la connexion dans ce magasin ; `auth-status` en vérifie
+  la présence sans jamais afficher le jeton.
+- Un verrou `<magasin>/.arc-auth.lock` évite que le chat et la synchronisation rafraîchissent le jeton
+  ChatGPT en même temps ([détails](choisir-son-ia.md#ou-est-gardee-la-connexion-et-ce-qui-est-facture)).
 
 ## Le bot Telegram — `[telegram]` (#174)
 
@@ -631,6 +759,20 @@ Les retours en un geste ne demandent aucune clé d'API. Variable d'environnement
 `ARC_TELEGRAM_API_BASE` (https, ou http en boucle locale seulement). Le diagnostic :
 `python3 scripts/coach_doctor.py --check telegram`.
 
+## La conversation Telegram sur abonnement — `[telegram_chat]` (#337, expérimental)
+
+Mode optionnel, **sans clé d'API** (abonnement claude.ai, Claude Code Channels, *research preview*),
+absent tant que vous n'avez pas lancé `scripts/coach-telegram-chat.sh install`
+([niveau 3 de la page Telegram](telegram.md#niveau-3-conversation-sur-abonnement-claude-code-channels-experimental)).
+Il exige **un second bot** : le jeton du plugin ne doit pas être celui de `[telegram].token_file`.
+
+| Clé | Effet |
+|---|---|
+| `permission_mode` | Mode de permission de la session : `default` (défaut), `plan` ou `acceptEdits` (`bypassPermissions` est refusé). Les outils autorisés d'office, soumis à approbation ou interdits viennent de `templates/settings.telegram.json`, alignés sur `config/chat-policy.toml` ; `acceptEdits` validerait en plus toute écriture du workspace, hors de ce périmètre. |
+| `daily_restart` | Heure locale (`HH:MM`) du redémarrage quotidien de la session (contexte neuf). `""` pour désactiver. |
+
+Le diagnostic : `python3 scripts/coach_doctor.py --check telegram_chat`.
+
 ## Les nouvelles versions — `[update]`
 
 ```toml
@@ -645,9 +787,16 @@ démarrage d'une session Claude Code et, une fois par release, par la notificati
 daily-sync. `check = false` coupe tout : aucun appel réseau, aucune mention. Voir
 [Mettre à jour (/update-coach)](skills/update-coach.md).
 
-## Notifications et synchronisation
+## Notifications — `[notifications]`
 
-`[notifications]` et `[sync]` sont décrits dans
+| Clé | Effet |
+|---|---|
+| `provider` | `"none"` (défaut) \| `"ntfy"` : notification push après chaque synchronisation. |
+| `ntfy_url`, `ntfy_topic` | Serveur ntfy (défaut `https://ntfy.sh`) et sujet auquel votre téléphone est abonné. |
+| `ntfy_token_file` | Fichier d'un jeton d'accès (hors dépôt), optionnel. |
+| `token_alerts`, `token_alert_days` | Alerte avant l'expiration des jetons Garmin (défaut `true`, seuils `[14, 3]` jours ; liste vide = désactivée). |
+
+`scripts/setup-ntfy.sh` écrit ces clés dans `workspace.user.toml`. Voir aussi
 [Votre workspace privé](workspace.md) et [Le coach dans la poche](mobile.md).
 
 ## Vérifier

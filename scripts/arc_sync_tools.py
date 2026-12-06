@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Outils des serveurs sportifs : lecture vs écriture — source unique.
 
-Utilisé par scripts/arc_daily_sync.py (filtres Claude/Copilot/Gemini/Cursor/OpenCode du
+Utilisé par scripts/daily-sync.sh (filtres Claude/Copilot/Gemini/Cursor/OpenCode du
 run headless) et par install.sh (règles de .cursor/cli.json). Une seule liste par source,
 pour que la règle « aucune écriture distante sans confirmation » (#133, #165, #167) ne
 dépende pas de l'exécuteur choisi.
@@ -12,6 +12,8 @@ Noms vérifiés dans les serveurs épinglés :
               annotations `readOnlyHint` de src/intervals_icu_mcp/server.py ;
               les anciens noms sans préfixe (eddmann) restent refusés aussi.
   strava    — r-huijts/strava-mcp 1.2.1 (#164), outils à tirets.
+  coros     — MCP officiel COROS (relais scripts/arc_coros_mcp.py, install.sh --coros ou
+              --source coros), liste relevée le 22 octobre 2026 (docs/coros.md) ; = WRITE_TOOLS du relais.
 
 Ce module ne dépend que de la bibliothèque standard (voir CONTRIBUTING.md).
 
@@ -92,6 +94,31 @@ STRAVA_READ_TOOLS = (
     "get-activity-streams", "get-athlete-zones", "get-athlete-profile", "get-athlete-stats",
 )
 
+# COROS : les 7 outils d'écriture (camelCase : aucun préfixe d'écriture ne les couvre). Le relais
+# refuse déjà toute écriture en headless (ARC_HEADLESS) ; ces refus nommés sont la seconde barrière,
+# pour les exécuteurs qui chargent tous les serveurs du projet (OpenCode, Cursor).
+COROS_WRITE_TOOLS = (
+    "createScheduledWorkout", "updateScheduledWorkout", "scheduleWorkout",
+    "createSingleWorkout", "updateWorkoutDetails", "createTrainingPlan", "updateTrainingPlan",
+)
+# COROS, source de données (#168) : lectures utiles à la synchronisation (liste blanche Gemini).
+# `downloadActivityFitFiles` n'y est pas : le FIT passe par download_fit.py --source coros.
+COROS_READ_TOOLS = (
+    "querySportRecords", "getActivityDetail", "queryActivityLapData", "querySleepHrv",
+    "querySleepOverview", "queryRestingHeartRate", "queryRecoveryStatus", "queryDailyHealthData",
+    "queryMenstruationCycles", "queryTrainingSchedule", "queryScheduledWorkoutDetails",
+    "queryFitnessAssessmentOverview", "queryTrainingLoadAssessment", "queryUserInfo", "queryDevices",
+)
+# Santé COROS refusée quand la santé du bilan vient d'Open Wearables (#220), comme pour Garmin.
+COROS_HEALTH_TOOLS = (
+    "querySleepHrv", "querySleepOverview", "queryRestingHeartRate", "queryRecoveryStatus",
+    "queryDailyHealthData", "queryHealthCheckTimeSeries", "queryAvgHeartRate",
+    "queryStressLevel", "queryStressTimeSeries",
+)
+
+# Outils santé de chaque source refusés quand la santé vient d'Open Wearables (deny_health).
+HEALTH_TOOLS = {"garmin": GARMIN_HEALTH_TOOLS, "coros": COROS_HEALTH_TOOLS}
+
 
 def write_tools(source: str) -> List[str]:
     """Outils d'écriture d'une source. intervals : noms `icu_` du serveur épinglé, puis anciens
@@ -103,6 +130,8 @@ def write_tools(source: str) -> List[str]:
         return ["icu_" + t for t in INTERVALS_WRITE_TOOLS] + list(INTERVALS_WRITE_TOOLS) + ["duplicate_event"]
     if source == "strava":
         return list(STRAVA_WRITE_TOOLS)
+    if source == "coros":
+        return list(COROS_WRITE_TOOLS)
     return []
 
 
@@ -122,13 +151,16 @@ def read_tools(source: str, garmin_whitelist: str = "", deny_health: bool = Fals
         return list(INTERVALS_READ_TOOLS)
     if source == "strava":
         return list(STRAVA_READ_TOOLS)
+    if source == "coros":
+        return [t for t in COROS_READ_TOOLS if not (deny_health and t in COROS_HEALTH_TOOLS)]
     return []
 
 
 def health_denied_tools(source: str, deny_health: bool) -> List[str]:
-    """Outils santé Garmin refusés pour cette source (vide hors du cas Open Wearables + Garmin)."""
-    if source == "garmin" and deny_health:
-        return list(GARMIN_HEALTH_TOOLS)
+    """Outils santé refusés pour cette source : vide hors du cas Open Wearables + Garmin ou COROS
+    (intervals.icu : rien n'est refusé, icu_get_wellness_for_date sert aussi au cycle)."""
+    if deny_health:
+        return list(HEALTH_TOOLS.get(source, ()))
     return []
 
 
@@ -144,12 +176,13 @@ def shell_assignments(source: str, deny_health: bool) -> List[str]:
     values = {
         "SYNC_GARMIN_WRITE_PREFIXES": GARMIN_WRITE_PREFIXES,
         "SYNC_WRITE_TOOLS": write_tools(source),
-        "SYNC_READ_TOOLS": read_tools(source),
+        "SYNC_READ_TOOLS": read_tools(source, deny_health=deny_health),
         "SYNC_HEALTH_DENIED_TOOLS": health_denied_tools(source, deny_health),
         "SYNC_DENY_TOOLS": deny_tools(source, deny_health),
         "SYNC_GARMIN_WRITE_TOOLS": write_tools("garmin"),
         "SYNC_INTERVALS_WRITE_TOOLS": write_tools("intervals"),
         "SYNC_STRAVA_WRITE_TOOLS": write_tools("strava"),
+        "SYNC_COROS_WRITE_TOOLS": write_tools("coros"),
     }
     return [f"{name}={shlex.quote(' '.join(tools))}" for name, tools in values.items()]
 
@@ -160,7 +193,7 @@ def main(argv: list | None = None) -> int:
     parser.add_argument("source")
     parser.add_argument("whitelist", nargs="?", default="", help="liste blanche Garmin (read)")
     parser.add_argument("--deny-health", action="store_true",
-                        help="santé lue chez Open Wearables : outils santé Garmin refusés")
+                        help="santé lue chez Open Wearables : outils santé Garmin/COROS refusés")
     args = parser.parse_args(argv)
     if args.kind == "shell":
         print("\n".join(shell_assignments(args.source, args.deny_health)))

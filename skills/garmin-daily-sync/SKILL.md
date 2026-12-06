@@ -23,7 +23,7 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
   `[data].source = "garmin"` (défaut) — rien ne change tant que cette clé vaut
   `garmin` ou est absente. À `intervals`, chaque outil `garmin` cité plus bas
   (activités, wellness/HRV/FC de repos/sommeil) est remplacé par son
-  équivalent intervals.icu (table de correspondance dans `AGENTS.md`) : un
+  équivalent intervals.icu (table de correspondance dans `skills/data-source-mapping/SKILL.md`) : un
   seul appel `icu_get_wellness_for_date` couvre HRV + FC de repos + sommeil. Le
   readiness Garmin n'a pas d'équivalent : à `full`, dire "readiness
   indisponible — source intervals.icu" au lieu d'un score ; ne jamais
@@ -35,8 +35,8 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
   (mêmes outils de lecture), n'écrire rien côté intervals.icu (de toute façon
   interdit ici) et ajouter à la ligne `Alerte :` « serveur intervals.icu à
   mettre à jour : ./install.sh --source intervals (docs/update.md) » ; l'activité persistée porte `intervals_activity_id`
-  (chaîne) au lieu de `garmin_activity_id` (entier), et omet HRR/`splits`
-  (aucun équivalent). L'étape 2 (échantillons FIT) s'applique aussi, avec
+  (chaîne) au lieu de `garmin_activity_id` (entier), et omet HRR
+  (aucun équivalent) ; les `splits` viennent du FIT (étape 3a). L'étape 2 (échantillons FIT) s'applique aussi, avec
   l'`intervals_activity_id` de la séance (`download_fit.py` lit la source dans
   `[data].source`) ; une activité importée depuis Strava y sort `INDISPONIBLE` —
   ni un échec ni une alerte, juste une séance sans KPI fins. **Marqueur « pas encore
@@ -47,17 +47,41 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
   pris pour une séance déjà traitée.
 - **Source Strava (#164, `[data].source = "strava"`)** : mêmes règles, avec le serveur MCP
   `strava` (communautaire `strava-mcp` de r-huijts, outils à tirets : `get-recent-activities`,
-  `get-activity-details`… — table « Garmin ↔ Strava » de `AGENTS.md`, jamais d'outil deviné).
+  `get-activity-details`… — table « Garmin ↔ Strava » de `skills/data-source-mapping/SKILL.md`, jamais d'outil deviné).
   **Lecture seule, strictement** : ne jamais appeler `connect-strava`, `disconnect-strava` ni
   `star-segment` (interdits par `daily-sync.sh`) ; si Strava répond « Missing refresh credentials »
   ou un 401, écrire `ERREUR : jetons Strava absents ou expirés — relancer connect-strava dans
   une session interactive` et s'arrêter. Aucune donnée de santé (HRV, FC de repos, sommeil,
   readiness) : le bilan matinal est dit « indisponible — source Strava », jamais rempli. L'activité
-  persistée porte `strava_activity_id` (`"s<ID>"`, préfixe du projet) et omet HRR/`splits`/D−.
+  persistée porte `strava_activity_id` (`"s<ID>"`, préfixe du projet) et omet HRR/D− ; les `splits` viennent du FIT (étape 3a).
   Marqueur « pas encore synchronisé » : l'absence de `strava_activity_id`. L'étape 2 s'applique
   avec cet identifiant (`download_fit.py --source strava`, flux par seconde, pas de `.fit`).
   Un « 429 » (limite de l'API Strava) n'est pas une erreur d'authentification : le noter dans
   `Alerte :` et s'arrêter proprement.
+- **Source COROS (#168, `[data].source = "coros"`)** : **mêmes règles que Garmin** (COROS est une
+  source complète), avec le relais MCP `coros` (outils camelCase — table « Garmin ↔ COROS » de
+  `skills/data-source-mapping/SKILL.md`, jamais d'outil deviné) : `querySportRecords` + `getActivityDetail` pour les séances,
+  `querySleepHrv` + `queryRestingHeartRate` + `querySleepOverview` + `queryRecoveryStatus` pour le
+  bilan matinal (dates = **jour du réveil**). **Lecture seule, strictement** : aucun outil d'écriture
+  COROS (le relais les refuse en headless, `daily-sync.sh` aussi). Si COROS répond « COROS non
+  connecté », « jeton refusé » ou « relancez … login », écrire `ERREUR : connexion COROS refusée —
+  python3 scripts/arc_coros_auth.py login dans un terminal` et s'arrêter. La récupération COROS et le
+  score de sommeil COROS vont dans `provider_scores` (`recovery` / `sleep`, `provider: "coros"`,
+  0-100), jamais dans `readiness_score` / `sleep_score` ; `health_source: "coros"`. **Nuit pas encore
+  calculée** (`Sleep Score: 0`, HRV « No data found », FC de repos `No data` au jour du réveil) :
+  **aucun fichier santé** pour ce jour (le run suivant ou la surveillance réessaie) et le résumé le dit
+  (« sommeil COROS pas encore synchronisé »), jamais un score inventé ni la récupération seule à la
+  place de la nuit. Sommeil : la réponse de `querySleepOverview` passe par
+  `python3 scripts/arc_coros_sleep.py --date D` (clés `arc` recopiées telles quelles : sommeil principal
+  seul, siestes jamais additionnées) ; `split_suspected` = nuit probablement coupée par COROS : l'écrire
+  dans le texte du fichier santé avec les deux morceaux, ajouter « nuit coupée par COROS ? à confirmer » à
+  la ligne `Alerte :`, et ne jamais laisser ce sommeil court seul faire passer le verdict à l'orange ou au
+  rouge. L'activité porte `coros_activity_id` (`"c"` + `LabelId`) et `start_time`, omet
+  HRR et `calories_bmr_kcal` (aucun équivalent) ; les `splits` viennent du FIT (étape 3a), jamais des
+  tours COROS (`queryActivityLapData`). Marqueur « pas encore synchronisé » :
+  l'absence de `coros_activity_id`. L'étape 2 s'applique avec cet identifiant (`download_fit.py
+  <c…> --json`, la source est lue dans `[data].source`). Ni pesée, ni matériel : rien à lire.
+  Déclencheur `activity:c<LabelId>` (surveillance) = cette séance.
 - **Source de la santé (#221, `[health].source`, opt-in strict)** : défaut `primary` (clé absente,
   vide ou inconnue = `primary`) — **tout ce qui suit est alors sans objet : rien ne change, aucun
   appel de plus, et aucune mention d'Open Wearables, d'une bague ou d'un bracelet dans la sortie.**
@@ -119,7 +143,7 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
   (un seul `get_daily_weigh_ins`), même s'il est déjà synchronisé : la pesée arrive souvent après
   la première synchronisation du matin. **Jamais d'écriture du poids côté Garmin** (`add_weigh_in`,
   `add_weigh_in_with_timestamps`, `delete_weigh_ins`, `add_body_composition` : hors liste blanche,
-  retirés par `scripts/daily-sync.sh`). Avec `[data].source = "intervals"` ou `"strava"` : rien à lire,
+  retirés par `scripts/daily-sync.sh`). Avec `[data].source = "intervals"`, `"strava"` ou `"coros"` : rien à lire,
   `weight_kg` reste déclaratif.
 - **Matériel (#133, source `garmin` uniquement)** : `gear_id` peut venir du matériel que la
   montre a attaché à la séance (`get_activity_gear`), et seulement si une puce du profil porte
@@ -134,13 +158,23 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
   coach le propose en session interactive). **Aucune écriture côté Garmin en headless** : `add_gear_to_activity` ne
   s'appelle jamais ici, personne ne peut confirmer. Avec `[data].source = "intervals"`, aucun
   matériel par séance n'est lisible (voir `AGENTS.md`) : `gear_id` reste absent, jamais deviné.
+- **Retraite des chaussures dans Garmin (source `garmin` uniquement)** : au plus UNE fois par jour
+  (`python3 scripts/arc_index.py garmin-gear-status` → `snapshot.fetched_at` absent ou de plus de 20 h),
+  un `get_gear(include_stats=False)` dont la réponse brute (JSON tel quel) est écrite dans
+  `.arc/get_gear_response.json`, puis `python3 scripts/arc_index.py garmin-gear-status --garmin-gear-json
+  .arc/get_gear_response.json` (fichier plutôt qu'un tube : seules les commandes `python3 scripts/…` sont
+  permises en headless). Une paire liée retirée dans
+  Garmin est alors traitée comme retirée tout de suite (plus d'alerte de seuil). **Le profil n'est
+  jamais modifié en headless** (`--mark-retired` est refusé sous `ARC_HEADLESS`) : un nouvel élément
+  `retired_in_garmin` de `drift` est mentionné UNE fois dans `Alerte :` (« Ultra Glide retirée dans
+  Garmin — à noter au profil avec le coach »), puis plus jamais pour la même paire.
 - **Apports vers Garmin (#167, opt-in `[nutrition].garmin_sync`)** : **aucune écriture nutrition
   ni hydratation côté Garmin en headless** — `log_food`, `log_custom_food`, `create_custom_food`,
   `add_hydration_data` ne s'appellent jamais ici (personne ne peut confirmer) ; `scripts/daily-sync.sh`
   les retire explicitement. N'importez pas non plus le journal alimentaire Garmin dans `nutrition/` :
   c'est une lecture interactive, à la demande (`agents/nutritionist.md`).
 
-- **Déclencheurs (`trigger=…`, facultatif)** : posés par `scripts/garmin_watch.py` quand la
+- **Déclencheurs (`trigger=…`, facultatif)** : posés par `scripts/watch.py` quand la
   surveillance (`[sync].mode = "watch"`) a vu du neuf chez Garmin — `morning` (sommeil du
   jour calculé, bilan de santé absent) et/ou `activity:<id>` (séance dont aucun
   `activities/*.md` ne porte ce `garmin_activity_id`). C'est un **indice de priorité, pas
@@ -154,7 +188,9 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
 
 1. Déléguer à l'agent **`coach`** (outil `task`, prompt en anglais + « Respond in <langue des
    documents> ») la tâche suivante :
-   > Load the `garmin-sync-efficiency` skill. For each of the last `lookback_days` days
+   > Load the `garmin-sync-efficiency` skill and obey its "Shell in an unattended run" rules: Bash takes
+   > one `python3 scripts/…` command per call, no `cd`, chaining, `cat` or `ls` (use Read, Glob, Grep);
+   > a denied command refuses that command, not Bash, so never stop the sync on it. For each of the last `lookback_days` days
    > (today included) — and, first, for every `activity:<id>` listed in `trigger` (if any),
    > even when its date already has a file: a second same-type session that day goes to
    > `activities/YYYY-MM-DD_<type>_2.md` — check whether `activities/YYYY-MM-DD_<type>.md` and
@@ -194,15 +230,25 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
    > `full` or `minimal`, record the gatekeeper `verdict` (`green`/`amber`/`red`) and
    > `verdict_reason` per the morning-check rules (`agents/medical.md`) — never leave it to
    > chance, step 4 below depends on it; document language from `config/workspace.toml` for
-   > the prose below the block). Validate each file with `python3 scripts/arc_index.py
+   > the prose below the block). **The verdict is applied to TODAY's planned session, never left
+   > generic:** once the verdict is decided, run `python3 scripts/arc_guardrails.py day-advice --date
+   > <today> --verdict <green|amber|red>` and (a) write its `session_advice` list into the block **as
+   > returned** (omit the key when the list is empty), (b) END `verdict_reason` — and the verdict
+   > line of the prose — with its `reason_sentence`, word for word. Never write an advice that names
+   > another kind of session than the planned one ("easy jog at most" on a strength day), and never
+   > re-derive the action yourself. `status: "no_verdict"`, or a failed command: write no
+   > `session_advice` and say nothing about the session. A PAST day's health file that has
+   > `body_battery_high` but no `body_battery_low` is completed with one `get_stats` call
+   > (`garmin-sync-efficiency`, rule 5's exception) even though it counts as synced. Validate each file with `python3 scripts/arc_index.py
    > --validate <file>` and fix what it reports. Never dump raw JSON into the conversation.
    > Do not ask questions. Do not push anything to the Garmin calendar. Reply with: the list
    > of files created or merged, and a 5-line maximum summary (new activities:
    > type/distance/D+/HR avg/HRR; sleep score; HRV status vs baseline; readiness score; any
-   > alert such as low HRV, poor sleep, HRR missing).
+   > alert such as low HRV, poor sleep, HRR missing), plus `day-advice`'s `notification` and
+   > `decision_needed` fields as returned.
 2. **Échantillons FIT (#42, best-effort)** : pour chaque activité running/trail dont un
    fichier a été créé à l'étape 1, télécharger son FIT : `python3
-   skills/fit-download/scripts/download_fit.py <garmin_activity_id | intervals_activity_id | s<strava_activity_id>> --json` (sans
+   skills/fit-download/scripts/download_fit.py <garmin_activity_id | intervals_activity_id | s<strava_activity_id> | coros_activity_id> --json` (sans
    `--output-dir` : la copie normalisée canonique doit atterrir dans `activities/fit/`
    du workspace pour être ingérée à l'étape suivante). **Best-effort et non bloquant** :
    un échec (tokens `garminconnect` absents/expirés, clé API intervals.icu refusée,
@@ -217,13 +263,20 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
    façon (« 1 fichier hors contrat — medical/2026-09-20_health.md »). Cette même commande
    ingère aussi les échantillons FIT déposés à l'étape 2 (`activity_sample`, aucune action
    supplémentaire requise).
+3a. **Splits par km depuis le FIT (règle par défaut, toutes sources, best-effort)** : pour
+   chaque activité running/trail créée à l'étape 1, lancer `python3 scripts/arc_index.py
+   splits <id>`. Sortie 0 : écrire `splits_cols` et `splits` tels quels dans son bloc `arc`
+   (ils REMPLACENT les splits Garmin de l'étape 1), valider (`--validate`), puis réindexer
+   une fois. Sortie 1 (pas de FIT ingéré) : garder ce que l'étape 1 a écrit (splits Garmin,
+   ou rien avec intervals.icu/Strava) et ne rien signaler de plus que le segment « FIT non
+   téléchargé » de l'étape 2. Jamais sur une activité qui n'est pas nouvelle dans ce run.
 3b. **Alerte d'usure des chaussures (#132) — une seule fois par franchissement, sans état.**
    Dresser la liste des séances running/trail/hiking **synchronisées pour la première fois dans
    CE run** : fichier d'activité créé à l'étape 1, ou fichier « pas encore synchronisé »
    (`/log`, #67) qui reçoit ses premiers champs Garmin. Une séance dont le fichier portait déjà
    ses données Garmin (simple re-fusion, second passage le même jour) n'en fait **jamais** partie.
    Lancer `python3 scripts/arc_index.py gear --activities <id1>,<id2>,…` avec, pour chacune, son
-   `garmin_activity_id` (ou `intervals_activity_id`, `strava_activity_id`, ou à défaut le chemin `activities/….md`).
+   `garmin_activity_id` (ou `intervals_activity_id`, `strava_activity_id`, `coros_activity_id`, ou à défaut le chemin `activities/….md`).
    Pour chaque paire du JSON qui porte `crossed_in_run: true`, ajouter le segment
    « Chaussures : <nom> a atteint son seuil (<distance_m/1000> km) » à la ligne `Alerte :`
    unique (concaténé avec ` ; `, jamais une ligne de plus). Méthode : `crossed_in_run` n'est vrai
@@ -249,6 +302,30 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
    avant séance du coach. N'utiliser jamais `--last-pass` ici. Sans état persistant, sans fichier
    écrit ; les objets sans déclencheur ne remontent jamais (aucun seuil inventé). Aucune donnée de
    santé ; non soumis à `[health].morning_check`. Échec de la commande : ignorer silencieusement.
+3d. **Alerte de pic de charge d'une séance (R8, #338) — une seule fois par séance, sans état.**
+   Dresser la liste des séances running/trail (jamais hiking/walking) **synchronisées pour la première fois dans CE
+   run** (même critère qu'en 3b : un fichier qui portait déjà ses données, simple re-fusion ou second
+   passage du jour, n'en fait jamais partie). **Aucune séance nouvelle = ne PAS lancer la commande et
+   ne rien ajouter.** Sinon, pour chaque DATE distincte de ces séances, lancer
+   `python3 scripts/arc_guardrails.py session-spike --date <AAAA-MM-JJ> --json` et ne garder que les
+   éléments de `sessions` qui sont une de ces séances (`garmin_activity_id` / `intervals_activity_id` /
+   `strava_activity_id` / `coros_activity_id`, ou `source_path`) ET portent `alert: true` (ratio > 1,10 :
+   catégorie `low`, `moderate` ou `large`). Pour chacun, ajouter à la ligne `Alerte :` unique
+   (` ; `, jamais une ligne de plus) le champ `notification` tel quel, par exemple « Pic de charge :
+   16 km = 1,45 × la plus longue sortie des 30 j (11 km le 25/10) ». La catégorie `reference`,
+   `insufficient_history` (« historique insuffisant ») et `no_distance` ne produisent **aucune**
+   ligne. Pas de santé en jeu : non soumis à `[health].morning_check`. Sans état, aucun
+   fichier écrit, aucune décision, jamais de modification du plan. Échec de la commande : ignorer
+   silencieusement (non bloquant, jamais `ERREUR :`). Un repère de risque relatif de groupe (Frandsen
+   et al., BJSM 2025;59(17):1203-1210), jamais un diagnostic ni une probabilité de blessure.
+3e. **Dérive de charge réalisée — signal informatif.** Même condition qu'en 3d : seulement si une
+   séance running/trail a été synchronisée pour la première fois dans CE run (sinon ne PAS lancer la
+   commande). Lancer `python3 scripts/arc_guardrails.py load-drift --today <date du jour>` : si
+   `alert` vaut `true`, ajouter le champ `notification` tel quel à la ligne `Alerte :` unique
+   (` ; `, jamais une ligne de plus), par exemple « Dérive de charge : 34,9 km cette semaine pour
+   17 km prévus (× 2,05) ; × 2,91 la moyenne des 3 semaines précédentes (12 km) ». `alert: false`, `skipped` ou échec de la commande : rien, jamais
+   `ERREUR :`. Compare le réalisé de la semaine en cours au plan et aux trois semaines précédentes ;
+   sans état, aucun fichier écrit, jamais de modification du plan.
 4. **Garde-fou r5, bilan rouge (#52/#53) — jamais d'écriture de plan ni de push ici.** Si
    un `medical/YYYY-MM-DD_health.md` persisté à l'étape 1 porte `verdict: "red"`, chercher
    dans `planning/` une semaine (`kind: week`) dont une séance de qualité (intensité
@@ -268,6 +345,15 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
    change l'alternative, elle écrit une NOUVELLE `decision` (`outcome: "applied"`,
    `supersedes: <chemin de la decision proposed ci-dessus>`) — ce skill headless ne le fait
    jamais lui-même.
+4b. **Séance du jour changée par le verdict — même règle, jamais d'écriture de plan.** Si l'étape 1
+   a rendu `decision_needed: true` (`day-advice` : une séance d'AUJOURD'HUI est `replace` ou
+   `cancel`) et que l'étape 4 n'a pas déjà écrit une `decision` pour cette séance, écrire une
+   `decision` avec `outcome: "proposed"`, `trigger: "morning_check"`, `date` = aujourd'hui,
+   `session_ref` = celui de l'entrée `session_advice`, `before` = la séance prévue (`title`,
+   `intensity`, `planned_duration_s`), `after` = ce que dit la consigne (`intensity: "endurance"`
+   pour `replace`, `status: "cancelled"` pour `cancel`), `summary` = le `text` de la consigne —
+   sans `rule_ids` (aucune règle de garde-fou n'est en jeu). La valider comme à l'étape 4. Une
+   séance `keep` ou `lighten` ne produit **aucune** décision : la consigne du fichier santé suffit.
 5. **Raison de l'ajustement pour la notification (#56).** Interroger le journal des décisions
    pour AUJOURD'HUI **et** DEMAIN — `date` d'une `decision` de l'étape 4 est celle de la séance
    qu'elle concerne, pas forcément celle du run :
@@ -286,7 +372,10 @@ Remote Control) et l'IDE partagent. Il délègue tout à l'agent `coach` et au s
    traiter comme « aucune décision trouvée ».
 6. Si l'agent `coach` échoue (MCP indisponible, tokens Garmin expirés…), ne rien inventer :
    le résumé doit contenir `ERREUR : <cause>` (ex. « tokens Garmin expirés — relancer
-   `uv run garmin-mcp-auth` »).
+   `uv run garmin-mcp-auth` »). **Une commande Bash refusée n'est pas un échec du coach** : la
+   restriction est voulue (voir `garmin-sync-efficiency`, « Shell in an unattended run »). Si le coach
+   s'arrête là-dessus sans avoir interrogé la source, le relancer **une seule fois** en lui rappelant ces
+   règles. Ne jamais écrire d'`ERREUR` ni d'`Alerte` qui demande d'élargir les permissions.
 
 ## Sortie OBLIGATOIRE (dernier élément de la réponse)
 
@@ -294,9 +383,15 @@ Terminer la réponse par un bloc de code clôturé avec le langage `resume`, **5
 dans la langue des documents, sans Markdown à l'intérieur. C'est ce bloc que
 `scripts/daily-sync.sh` extrait mot pour mot pour la notification push.
 
+**Ligne `Readiness :` — le verdict et la séance du jour.** Quand l'étape 1 a rendu un champ
+`notification` (`day-advice`), la ligne `Readiness :` se termine par ` — ` suivi de ce champ tel
+quel : « Readiness : 33/100 — verdict orange → Renfo B — force de base (RPE 7) allégée ». C'est ce
+qui dit à l'athlète quoi faire de la séance prévue ; aucune ligne n'est ajoutée. Sans champ
+`notification` (pas de verdict, pas de séance prévue, séance déjà faite), la ligne reste inchangée.
+
 **Une seule ligne `Alerte :` au total**, jamais une par source : si plusieurs
 alertes s'appliquent en même temps (FIT non téléchargé, fichier hors contrat, chaussure
-ayant atteint son seuil — étape 3b, matériel Garmin non associé ou en désaccord avec la
+ayant atteint son seuil — étape 3b, pic de charge d'une séance (> 10 % au-dessus de la plus longue sortie) — étape 3d, dérive de charge de la semaine — étape 3e, matériel Garmin non associé ou en désaccord avec la
 déclaration de l'athlète, #133 — « Matériel : Brooks Ghost non associée (à lier via le coach) »
 ou « Matériel : Garmin indique Nike Pegasus, ta déclaration (Salomon S/Lab) est conservée »…),
 les concaténer sur cette même ligne, séparées par ` ; ` — le budget de 5

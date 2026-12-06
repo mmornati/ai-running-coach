@@ -29,14 +29,14 @@ L'agent **course-strategist** transforme un fichier GPX ou une URL de course en 
 
 L'agent suit un workflow structuré en 8 étapes pour construire la stratégie de course :
 
-1. **Analyse d'entrée** — GPX (analyse générique via le skill `gpx-analysis`) ou URL de course (extraction via `webfetch`)
+1. **Analyse d'entrée** — GPX (analyse générique via le skill `gpx-analysis` ; un GPX joint dans le chat web par le bouton 📎 arrive dans `planning/inbox/` et est utilisé tel quel) ou URL de course (extraction via `webfetch`)
 2. **Points d'eau et ravitaillement** — points officiels + enrichissement OpenStreetMap (Overpass), alertes sur les écarts > 8 km / > 15 km
 3. **Vérification et questions utilisateur** — comble les informations critiques manquantes (barrières horaires, terrain, points d'eau proposés) avant de continuer
 4. **Synthèse allures et temps de passage** — 3 scénarios (ambitieux, réaliste, sécurité), par segment depuis le modèle personnel pente → allure quand un GPX est fourni (`scripts/arc_race_pacing.py`, #59) ; règles génériques en repli (URL seule, sans GPX)
 5. **Plan de nutrition** — objectif glucides/h (plafonné au débit toléré à l'entraînement, #41), hydratation, produits réels si un catalogue est fourni
 6. **Météo** — si la course est à ≤ 14 jours, ajustements automatiques et acclimatation à la chaleur (#38)
 7. **Équipement et vêtements** — checklist détaillée (lampe frontale, chaussures, hydratation, matériel obligatoire), puis **contrôle du matériel de course** (#134) : la liste `gear` du plan est croisée avec l'inventaire du profil (`arc_index.py equipment --race-plan`) — objets **manquants** (« non retrouvé dans votre inventaire »), **à vérifier** (seule la catégorie correspond — jamais donné pour conforme), **jamais utilisés à l'entraînement** (« rien de nouveau le jour J ») ou **sous alerte** ; le rapprochement est textuel strict et rien n'est jamais inventé (inventaire non déclaré = dit tel quel)
-8. **Upload Garmin** — GPX enrichi (waypoints des ravitaillements) téléversé via `upload_course`
+8. **Upload Garmin** — GPX enrichi (waypoints des ravitaillements) téléversé via `upload_course`. Avec une montre COROS (`[data].source = "coros"`), pas d'upload (le MCP COROS n'a aucun outil de parcours) : fiche **Pace Strategy COROS** à recopier dans l'app (`arc_coros_workout.py pace-strategy`), voir [Montres COROS](../coros.md#pace-strategy-plan-de-course)
 
 ## Alignement avec l'objectif
 

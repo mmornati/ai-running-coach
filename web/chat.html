@@ -2,15 +2,23 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>Coach — ai-running-coach</title>
+  <meta name="theme-color" content="#0f2a1f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Coach">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700&display=swap">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <!-- use-credentials : derrière un proxy qui authentifie, le manifeste suit la session. -->
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+  <script src="js/early.js"></script>
+  <link rel="stylesheet" href="css/fonts.css">
   <link rel="stylesheet" href="css/app.css">
   <link rel="stylesheet" href="css/chat.css">
+  <link rel="stylesheet" href="css/beta.css">
 </head>
 <body class="chat-page">
   <a class="skip" href="#composer-input">Aller à la saisie</a>
@@ -25,6 +33,7 @@
       </button>
     </div>
   </header>
+  <p class="design-notice" role="note">L'ancien design disparaîtra avec la version 1.5 — <a href="?design=roadbook">Revenir au nouveau design</a></p>
 
   <div class="shell">
     <nav class="nav" id="nav" aria-label="Sections">
@@ -55,8 +64,32 @@
             <button type="button" class="quick__btn" data-cmd="/why">/why</button>
             <button type="button" class="quick__btn" data-cmd="/race">/race</button>
             <button type="button" class="quick__btn" data-cmd="/log ">/log</button>
+            <button type="button" class="quick__btn" data-cmd="/shoes">/shoes</button>
+            <button type="button" class="quick__btn" data-cmd="/inspection">/inspection</button>
+            <button type="button" class="quick__btn quick__btn--text" data-agent="sports-director" data-cmd="Trouve-moi une prochaine course : ">Prochaine course</button>
+            <button type="button" class="quick__btn quick__btn--help" id="help-toggle" aria-expanded="false" aria-controls="help" title="Que demander au coach ?">?</button>
           </div>
-          <div class="composer__box">
+          <div class="help" id="help" hidden>
+            <p class="help__intro">Clique une commande pour l'envoyer, ou écris simplement ta demande : le coach comprend aussi les phrases.</p>
+            <dl class="help__list">
+              <dt>/today</dt><dd>Séance du jour, bilan matinal (HRV, FC de repos, readiness) et météo.</dd>
+              <dt>/week</dt><dd>Où en est la semaine : fait, prévu, reste, charge et garde-fous.</dd>
+              <dt>/why</dt><dd>Pourquoi le coach a pris sa dernière décision (ou celle que tu nommes) : raison, données, avant / après.</dd>
+              <dt>/race</dt><dd>Compte à rebours vers l'objectif en cours, score Trail Shape et plan de course s'il existe. Ne cherche pas de course.</dd>
+              <dt>/log …</dt><dd>Saisie en une phrase : « 2 gels + 500 ml au km 15, genou gauche 3/10, RPE 7 ».</dd>
+              <dt>/shoes [rôle]</dt><dd>Choisir la prochaine paire de chaussures, à partir de la paire en fin de vie.</dd>
+              <dt>/inspection [paire]</dt><dd>Inspection photo d'une paire ; sans nom, liste les paires et leur rappel.</dd>
+              <dt>📎 Joindre</dt><dd>Un GPX, TCX ou FIT, ou une photo de chaussures (JPEG, PNG, WebP) : bouton 📎 ou glisser-déposer sur la saisie. Le fichier est rangé dans ton workspace et le coach le lit.</dd>
+              <dt data-agent="sports-director">Prochaine course</dt><dd data-agent="sports-director">Le directeur sportif cherche des courses (sourcées, dates vérifiées) et conseille le prochain objectif depuis ton historique. Précise distance, période, rayon.</dd>
+            </dl>
+            <p class="help__more">Aussi en phrases libres : « remplis la fiche de ma Speedgoat », « analyse ce GPX » (joins le fichier avec 📎), « plan de ravitaillement pour dimanche », « compare mes sorties à Tournai ».</p>
+          </div>
+          <ul class="attachments" id="attachments" aria-label="Pièces jointes" aria-live="polite" hidden></ul>
+          <div class="composer__box" id="composer-box">
+            <input type="file" id="file-input" accept=".gpx,.tcx,.fit,.jpg,.jpeg,.png,.webp" multiple hidden tabindex="-1">
+            <button class="composer__attach" id="attach" type="button" aria-label="Joindre un fichier (GPX, TCX, FIT ou photo)" title="Joindre un fichier : GPX, TCX, FIT, JPEG, PNG, WebP" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5a2.5 2.5 0 0 1 5 0v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5a2.5 2.5 0 0 0 5 0V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5Z"/></svg>
+            </button>
             <label class="sr-only" for="composer-input">Message au coach</label>
             <textarea id="composer-input" rows="1" placeholder="Écris au coach…" disabled></textarea>
             <button class="composer__stop" id="stop" type="button" hidden aria-label="Interrompre la réponse">
@@ -69,6 +102,7 @@
           <div class="composer__meta">
             <span class="backend" id="backend">Backend : —</span>
             <span class="cost" id="cost" aria-live="off"></span>
+            <button class="btn btn--ghost btn--small" id="llm-check" type="button" title="Vérifie la clé, le crédit ou le quota, et la connexion à l'IA">Tester la connexion</button>
           </div>
         </form>
       </section>

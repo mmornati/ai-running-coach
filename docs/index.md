@@ -7,6 +7,11 @@ hide:
 <div class="arc-section" markdown>
   <div class="arc-section__inner" markdown>
 
+!!! tip "Quoi de neuf"
+    COROS comme source complète, OpenRouter en un clic, choix des chaussures (`/shoes`), plusieurs athlètes
+    sur une machine, tableau de bord installable : voir les [Nouveautés](nouveautes.md).
+
+
 ## Cinq spécialistes, un seul objectif : le vôtre
 
 `ai-running-coach` transforme votre IDE en staff d'entraînement complet. Cinq agents IA open source, en français par défaut, coordonnés par un coach — chacun avec ses skills, ses données et ses protocoles. Vous décrivez votre objectif, ils construisent le plan. <!-- count:agents -->
@@ -133,9 +138,9 @@ Le staff vous suit sur tout le parcours d'une préparation — et chaque étape 
 <div class="arc-section" markdown>
   <div class="arc-section__inner" markdown>
 
-## Vingt-deux skills, prêts à l'emploi
+## Trente skills, prêts à l'emploi
 
-Des protocoles précis que l'IA suit à la lettre. Six d'entre eux sont des commandes courtes, pensées pour le téléphone : cinq pour une question, une réponse, et `/inspection` pour une inspection guidée.
+Des protocoles précis que l'IA suit à la lettre. Sept d'entre eux sont des commandes courtes, pensées pour le téléphone : cinq pour une question, une réponse, `/inspection` pour une inspection guidée et `/shoes` pour choisir sa prochaine paire.
 { .arc-section__intro }
 
 <div class="arc-daily" markdown>
@@ -148,11 +153,12 @@ Des protocoles précis que l'IA suit à la lettre. Six d'entre eux sont des comm
 <a class="arc-command" href="skills/race/"><code>/race</code><span>Compte à rebours, score Trail Shape, plan de course.</span></a>
 <a class="arc-command" href="skills/log/"><code>/log</code><span>« 2 gels + 500 ml au km 15, genou gauche 3/10, RPE 7 » — noté.</span></a>
 <a class="arc-command" href="skills/inspection/"><code>/inspection</code><span>Inspecter une paire : photos, usure, état.</span></a>
+<a class="arc-command" href="skills/shoes/"><code>/shoes</code><span>Choisir la prochaine paire : continuité, plages sourcées.</span></a>
 
 </div>
 
 <figure class="arc-phone">
-  <img src="assets/dashboard/mobile-trail-shape.webp" alt="Le tableau de bord sur téléphone : score Trail Shape à trois jours d'un ultra de 110 km" width="390" height="844" />
+  <img src="assets/dashboard/mobile-trail-shape.webp" alt="Le tableau de bord sur téléphone : score Trail Shape à 54 jours d'un trail de 42 km" width="390" height="844" />
 </figure>
 
 </div>
@@ -168,6 +174,8 @@ Des protocoles précis que l'IA suit à la lettre. Six d'entre eux sont des comm
 <li><a href="skills/fit-download/">Téléchargement FIT</a><span>données brutes, précision sub-kilomètre</span></li>
 <li><a href="skills/weather-forecast/">Météo</a><span>prévisions et créneau optimal</span></li>
 <li><a href="skills/gear-inspection/">Inspection des chaussures</a><span>usure lue sur photos, comparée à la précédente (<code>/inspection</code>)</span></li>
+<li><a href="skills/shoe-specs/">Fiche des chaussures</a><span>drop, pile, poids d'une paire, chaque valeur avec sa source, validée par vous</span></li>
+<li><a href="skills/shoe-selection/">Choix des chaussures</a><span>la prochaine paire : continuité d'abord, caractéristiques sourcées (<code>/shoes</code>)</span></li>
 </ul>
 </div>
 
@@ -175,6 +183,7 @@ Des protocoles précis que l'IA suit à la lettre. Six d'entre eux sont des comm
 <h3>Garmin et synchronisation</h3>
 <ul>
 <li><a href="skills/garmin-workout-scheduling/">Planification Garmin</a><span>séances poussées au calendrier</span></li>
+<li><a href="skills/coros-workout-scheduling/">Planification COROS</a><span>séances poussées sur une montre COROS, en interactif</span></li>
 <li><a href="skills/garmin-sync-efficiency/">Synchronisation Garmin</a><span>récupérer sans saturer le contexte</span></li>
 <li><a href="skills/garmin-daily-sync/">Sync quotidienne</a><span>headless, résumé poussé sur le téléphone</span></li>
 <li><a href="skills/intervals-icu-best-practices/">Intervals.icu</a><span>source primaire avec <code>--source intervals</code>, secondaire sinon</span></li>
@@ -202,7 +211,7 @@ Des protocoles précis que l'IA suit à la lettre. Six d'entre eux sont des comm
 
 ## Tout ce que le coach sait, sous vos yeux
 
-Un tableau de bord local, en lecture seule, alimenté par les fichiers de votre workspace — même quand le coach travaille seul sur votre machine coach. Captures réelles, trois jours avant un ultra de 110 km.
+Un tableau de bord local, en lecture seule, alimenté par les fichiers de votre workspace — même quand le coach travaille seul sur votre machine coach. Captures du design roadbook sur le workspace de démonstration d'une athlète fictive, à 54 jours de sa course.
 { .arc-section__intro }
 
 === "Aujourd'hui"
@@ -211,7 +220,7 @@ Un tableau de bord local, en lecture seule, alimenté par les fichiers de votre 
 
 === "Trail Shape"
 
-    ![Vue Trail Shape : score de préparation 75 sur 100 à J-3, composante par composante](assets/dashboard/trail-shape.webp){ .arc-shot loading=lazy }
+    ![Vue Trail Shape : score de préparation 90 sur 100 à J-54, composante par composante](assets/dashboard/trail-shape.webp){ .arc-shot loading=lazy }
 
 === "Forme & charge"
 
@@ -223,7 +232,7 @@ Un tableau de bord local, en lecture seule, alimenté par les fichiers de votre 
 
 === "Séance"
 
-    ![Détail d'une séance : chiffres clés, splits et analyse du coach](assets/dashboard/seance.webp){ .arc-shot loading=lazy }
+    ![Détail d'une séance : carte, chiffres clés, météo et profil](assets/dashboard/seance.webp){ .arc-shot loading=lazy }
 
 === "Matériel"
 

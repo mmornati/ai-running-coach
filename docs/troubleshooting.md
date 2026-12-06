@@ -116,6 +116,22 @@ avec la commande de renouvellement quand l'échéance estimée approche.
   d'expiration est déjà partie plus tôt dans le même run, cette notification
   n'est pas doublée.
 
+### Synchronisation sur l'abonnement Claude : « You've hit your weekly limit »
+
+Avec `runner = "claude"` sans `[sync].api_key_env` (défaut), la synchronisation consomme votre forfait
+Claude. Quand il atteint sa limite, `claude -p` s'arrête (code 1, « You've hit your weekly limit · resets … »
+dans `logs/sync-AAAA-MM-JJ.log`) et la notification « ⏳ Sync Garmin — limite de l'abonnement Claude
+atteinte » part (une fois par jour au plus). Rien n'est cassé : le passage suivant réessaie, et la sync
+reprend quand la limite se renouvelle. Pour qu'elle ne dépende plus du forfait :
+
+```bash
+python3 scripts/arc_llm.py sync anthropic
+```
+
+Clé `ANTHROPIC_API_KEY` dans `~/.config/ai-running-coach/llm.env` d'abord, puis la sync passe sur l'API
+(facturée au jeton, plafonnée par `[sync].daily_budget_eur`) sans toucher au chat. Détails :
+[Changer l'IA de la synchronisation](choisir-son-ia.md#changer-lia-de-la-synchronisation).
+
 ### Synchronisation sur une API (OpenRouter, Anthropic)
 
 Quand `[sync].api_key_env` est défini, ces échecs ont **leur propre notification** — ils
@@ -125,13 +141,79 @@ ne sont jamais présentés comme un problème Garmin :
 |---|---|---|
 | `🔑 Sync Garmin — clé openrouter refusée` (ou `Anthropic`) | Le fournisseur renvoie 401 : clé invalide, révoquée ou mal copiée. | Éditez `~/.config/ai-running-coach/llm.env` (ligne `OPENROUTER_API_KEY=…`, mode 600), puis `python3 scripts/coach_doctor.py --check llm_config`. |
 | `💳 Sync Garmin — crédits … épuisés` | Le fournisseur renvoie 402 : plus de crédit. | Rechargez le compte du fournisseur. |
-| `🔑 Sync Garmin — clé API absente` | `[sync].api_key_env` est défini mais la variable est introuvable dans `llm.env` et l'environnement. | Ajoutez la ligne dans `llm.env` (`./install.sh --llm …` crée le fichier). |
+| `🔑 Sync Garmin — clé API absente` | `[sync].api_key_env` est défini mais la variable est introuvable dans `llm.env` et l'environnement. | Ajoutez la ligne dans `llm.env` (`./install.sh --llm …` crée le fichier), ou revenez à l'abonnement : `python3 scripts/arc_llm.py sync claude-subscription`. |
 | `💸 Sync Garmin suspendue — budget atteint` | Le cumul du jour (`logs/.sync-spend-AAAA-MM-JJ`) atteint `[sync].daily_budget_eur`. Le run est sauté, sans erreur. | Relancez demain, ou relevez `./install.sh --sync-budget EUR`. |
 | `⚠ hors contrat arc : …` (dans le résumé) | Un fichier écrit par le modèle pendant le run ne respecte pas le bloc `arc`. | Voir `logs/sync-AAAA-MM-JJ.log` ; changez de modèle (`[sync].model`) si cela se répète. |
+
+Avec l'**essai gratuit** (`--llm openrouter-free`, modèle `:free`, [limites](choisir-son-ia.md#essai-gratuit)) :
+
+| Notification | Cause | Correctif |
+|---|---|---|
+| `⏳ Sync Garmin — quota gratuit du jour atteint` | 429 avec un motif « par jour » : 50 requêtes par jour sans achat de crédits (1 000 après 10 $). | Rien à faire : le compteur suit le jour UTC, le passage suivant réessaie. Ou achetez 10 $ de crédits une fois. `python3 scripts/arc_llm.py free-quota` donne le reste du jour. |
+| `⏳ Sync Garmin — modèle gratuit saturé` | 429 par minute (20 requêtes/min), fournisseur du modèle saturé, ou 429 sans motif identifiable (cela peut aussi être le quota du jour). | Rien à faire, le passage suivant réessaie. |
+| `⏳ Sync Garmin — fournisseur du modèle saturé` | 503 / `provider_overloaded` : le fournisseur amont du modèle est surchargé (observé le 2026-10-15 sur le modèle gratuit par défaut, « Upstream error from Nvidia: Service temporarily overloaded », renvoyé avec un HTTP 200). Ni votre quota, ni votre clé, ni vos crédits. Vaut aussi pour un modèle payant OpenRouter (message sans « gratuit »). | Rien à faire, le passage suivant réessaie ; si cela dure plusieurs heures, choisissez un autre modèle (`[sync].model`). |
+| `🔒 Sync Garmin — réglage de confidentialité … incompatible` | 404 « ZDR violation » ou « data policy » : votre réglage de confidentialité OpenRouter (entraînement / rétention / ZDR) exclut tous les fournisseurs du modèle. Le plus probable : vous avez refusé les fournisseurs qui s'entraînent, ce qui exclut NVIDIA (modèle gratuit par défaut). Avec ZDR imposé, Gemma 4 a répondu 404 sur le compte utilisé pour nos essais. | Choisissez un autre modèle (gratuit : Gemma 4, non testé ; payant : `./install.sh --llm openrouter`) ou ajustez les [réglages de confidentialité](https://openrouter.ai/settings/privacy). |
+
+Le chat affiche les mêmes cas en clair (« Quota gratuit du jour atteint … », « Le fournisseur du modèle gratuit
+est saturé … », « … réglage de confidentialité … ») ; un fournisseur saturé sur un modèle payant donne « Le
+fournisseur de ce modèle est saturé … ».
+Les motifs « par jour » / « par minute » du texte d'erreur sont une approximation du projet : OpenRouter ne
+documente pas le corps exact d'un 429 sur les modèles gratuits ; un 429 sans motif reconnu est présenté comme
+« limite … atteinte » en citant les trois causes possibles.
+
+Avec un **abonnement ChatGPT ou Copilot** (`--llm chatgpt|copilot`), la synchronisation ne lance jamais de
+connexion ; ses notifications :
+
+| Notification | Cause | Correctif |
+|---|---|---|
+| `🔑 Sync Garmin — reconnectez ChatGPT` (ou `GitHub Copilot`) | Jeton absent du magasin du coach, expiré (`Token refresh failed`) ou refusé (401/403). | Dans un terminal : `python3 scripts/arc_llm.py login chatgpt` (ou `copilot`). Vérification : `python3 scripts/arc_llm.py auth-status chatgpt`. |
+| `🔑 Sync Garmin — forfait ChatGPT insuffisant` | `usage_not_included` : l'offre ChatGPT Free n'est pas acceptée. | ChatGPT Plus ou Pro, ou une autre IA ([Choisir son IA](choisir-son-ia.md)). |
+| `⏳ Sync Garmin — limites du forfait … atteintes` | `insufficient_quota` / limite d'usage du forfait. | Rien à faire : elles se renouvellent d'elles-mêmes ; le passage suivant réessaie. |
+| `⏳ Sync Garmin reportée` | Le chat tenait le verrou du magasin plus de 5 minutes. | Rien à faire, le passage suivant réessaie. |
 
 `opencode introuvable` : `curl -fsSL https://opencode.ai/v2/install | bash`. Un refus
 d'authentification **Garmin** garde sa notification habituelle
 (`🔑 Authentification Garmin refusée`, voir plus haut).
+
+## La connexion IA
+
+Le coach ne répond pas ? Avant de chercher, un seul réflexe : **tester la connexion**.
+
+- App macOS : bouton **Tester la connexion**, à côté de « Parler au coach ».
+- Page du chat : bouton **Tester la connexion** sous la zone de saisie.
+- Terminal : `python3 scripts/arc_llm.py check --probe` (`--json` pour une sortie machine).
+
+Le test lit la configuration réelle (`[chat]` et `[sync]`, `workspace.toml` puis `workspace.user.toml`), reconnaît
+le fournisseur de chacun (OpenRouter, essai gratuit, ChatGPT, GitHub Copilot, Anthropic, API compatible OpenAI,
+assistant sur abonnement) et rend une liste de points ✅ / ⚠️ / ❌ / ℹ️, chacun avec **la commande exacte** qui
+corrige. **Sans `--probe`, rien n'est envoyé sur le réseau** (présence de la clé, droits des fichiers, jeton
+d'abonnement, OpenCode). Avec `--probe`, un appel minimal par fournisseur : `GET /api/v1/key` chez OpenRouter
+(clé valide, crédit restant, requêtes gratuites du jour), la liste des modèles chez Anthropic et chez un
+fournisseur compatible OpenAI. Une valeur de clé ou de jeton n'apparaît **jamais**, ni dans le tableau ni dans le JSON.
+Le code de sortie est 1 s'il y a au moins une erreur (❌), 0 sinon.
+
+`python3 scripts/coach_doctor.py --probe-llm` reprend ce diagnostic dans le contrôle `llm_config` ; sans l'option,
+le doctor reste hors ligne.
+
+| Symptôme (ou message du chat) | Ce que dit le test | Que faire |
+|---|---|---|
+| « Clé API du fournisseur refusée (401) » ; le test dit « Clé OpenRouter refusée (401) » | La clé est invalide, révoquée ou supprimée. | `python3 scripts/arc_llm.py connect openrouter` (ou l'App : **Reconnecter OpenRouter**). |
+| « Crédit du fournisseur insuffisant (402) » ; « Crédit OpenRouter insuffisant » ou « Crédit de la clé épuisé » | Le compte (ou le plafond de la clé) n'a plus de crédit. | Ajoutez du crédit : <https://openrouter.ai/settings/credits>. |
+| « Quota gratuit du jour atteint » | Les 50 requêtes gratuites du jour sont consommées (1 000 après 10 $ de crédits au total). | Rien à faire : remise à zéro à minuit UTC. Ou ajoutez du crédit. |
+| « Limite de débit du fournisseur atteinte » | 429 : trop de requêtes en peu de temps (20 par minute sur les modèles gratuits). | Attendez une minute et réessayez. |
+| « Connexion ChatGPT absente du magasin du coach » ; « Connexion … expirée ou refusée » | Pas de jeton `oauth` pour ChatGPT / Copilot dans le magasin du coach, ou OpenCode n'a pas pu le rafraîchir. | `python3 scripts/arc_llm.py login chatgpt --data-dir '<magasin>'` (ou `copilot`) ; la commande exacte est dans le résultat du test. |
+| « Jeton d'accès ChatGPT échu depuis … » (ℹ️) | Normal : OpenCode rafraîchit le jeton d'accès (≈ 1 h) à la prochaine requête. | Rien, sauf si le chat échoue ensuite : reconnectez alors ChatGPT (ligne précédente). |
+| « Votre offre ChatGPT n'inclut pas cet usage » | L'offre Free n'est pas acceptée. | ChatGPT Plus ou Pro, ou une autre IA ([Choisir son IA](choisir-son-ia.md)). |
+| « Clé … absente » | La variable n'est ni dans `llm.env` ni dans l'environnement. | `python3 scripts/arc_llm.py connect openrouter`, ou ajoutez la ligne dans `~/.config/ai-running-coach/llm.env` (mode 600). |
+| « … est lisible par d'autres utilisateurs » | `llm.env`, `auth.json` ou le magasin sont trop ouverts. | La commande `chmod 600 …` (fichiers) ou `chmod 700 …` (dossier) affichée. |
+| « OpenCode est introuvable » | OpenCode n'est pas installé (ou pas dans le PATH de l'App). | `curl -fsSL https://opencode.ai/install \| bash`. |
+| « OPENCODE_DISABLE_DEFAULT_PLUGINS est défini » | Cette variable d'environnement désactive les connexions ChatGPT / Copilot d'OpenCode. | `unset OPENCODE_DISABLE_DEFAULT_PLUGINS` (et retirez-la de votre profil shell). |
+| « … est injoignable (réseau coupé …) » (⚠️) | Le test n'a pas pu joindre le fournisseur : la clé n'est ni validée ni refusée. | Vérifiez la connexion Internet, puis relancez le test. |
+| ℹ️ « Le chat (…) et la synchronisation (…) utilisent des fournisseurs différents » | Information : chacun est vérifié séparément. | Rien. |
+
+Limites assumées : il n'existe pas d'appel peu coûteux pour vérifier un abonnement ChatGPT ou Copilot (leur
+validité réelle ne se voit qu'à la première requête : le chat traduit alors l'erreur avec ces mêmes mots), et le
+solde d'une clé Anthropic n'est pas lisible par l'API (le test dit seulement que la clé est acceptée).
 
 ## Configuration IDE
 
@@ -197,6 +279,13 @@ requis, et seulement avec `--json`. Le script se relance dans l'environnement
 `intervals-icu-mcp`. Sur une installation antérieure à cette fonctionnalité, cet
 environnement n'a pas encore `fitparse` : relancez `./install.sh --source
 intervals`, qui l'ajoute sans réinstaller le serveur.
+
+**Source COROS** (`[data].source = "coros"`) : le téléchargement passe par le relais
+du projet (aucune dépendance), et `--json` relance le script dans le lecteur de FIT
+dédié, `~/.local/share/ai-running-coach/fit-reader`. S'il manque :
+`./install.sh --source coros` le crée (`/coach-doctor`, contrôle `fit_reader`).
+« COROS non connecté » ou « jeton refusé » : `python3 scripts/arc_coros_auth.py login`
+dans un terminal.
 
 ### Le coach ne trouve pas `icu_get_wellness_for_date` (ou, à l'inverse, ne trouve que `get_wellness_for_date`)
 

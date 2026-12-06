@@ -71,10 +71,12 @@ markdown_extensions:
 
 nav:
   - Accueil: index.md
+  - Nouveautés: nouveautes.md
   - Vidéos: videos.md
   - Installation:
       - Application macOS: macos.md
       - Démarrage rapide: quickstart.md
+      - Choisir son IA: choisir-son-ia.md
       - Configuration: configuration.md
       - Configuration Garmin: garmin-setup.md
       - Configuration Intervals.icu: intervals-setup.md
@@ -83,8 +85,11 @@ nav:
       - Open Wearables (audit): open-wearables.md
       - IDE supportés: ides.md
       - Votre workspace privé: workspace.md
+      - Recherche dans l'historique: search.md
       - Le coach dans la poche: mobile.md
       - Le bot Telegram: telegram.md
+      - Mode famille: family.md
+      - Apple Watch: apple-watch.md
       - Mettre à jour: update.md
   - Tableau de bord:
       - Prise en main: dashboard/index.md
@@ -93,6 +98,7 @@ nav:
       - Machine coach & mode headless: dashboard/headless.md
       - Derrière un reverse proxy (Docker): dashboard/docker.md
       - Le chat avec le coach: dashboard/chat.md
+      - Le brief Horae: dashboard/horae.md
   - Dépense énergétique modèle: energie.md
   - Allure ajustée à la pente (GAP): gap.md
   - Vitesse critique et courbe allure-durée: vitesse-critique.md
@@ -113,13 +119,17 @@ nav:
       - Analyse GPX: skills/gpx-analysis.md
       - Comparaison de parcours: skills/course-comparison.md
       - Planification Garmin: skills/garmin-workout-scheduling.md
+      - Planification COROS: skills/coros-workout-scheduling.md
       - Synchronisation Garmin: skills/garmin-sync-efficiency.md
       - Météo: skills/weather-forecast.md
       - Analyse de séances: skills/session-parts-analyzer.md
       - Intervals.icu: skills/intervals-icu-best-practices.md
+      - Correspondance des sources: skills/data-source-mapping.md
       - Téléchargement FIT: skills/fit-download.md
       - Parcours MyWhoosh: skills/mywhoosh-route.md
+      - Export Vanoor: skills/vanoor-export.md
       - Sync quotidienne (headless): skills/garmin-daily-sync.md
+      - Coach sur Telegram (abonnement): skills/telegram-chat.md
       - Premier démarrage: skills/coach-setup.md
       - Contrat de données: skills/workspace-data-contract.md
       - Backfill du contrat: skills/arc-backfill.md
@@ -128,9 +138,14 @@ nav:
       - Saisie libre (/log): skills/log.md
       - Inspection des chaussures: skills/gear-inspection.md
       - Faire inspecter une paire (/inspection): skills/inspection.md
+      - Fiche des chaussures (specs): skills/shoe-specs.md
+      - Choisir une paire (/shoes): skills/shoes.md
+      - Choix des chaussures (shoe-selection): skills/shoe-selection.md
+      - Catalogue détaillé des skills: skills/skills-reference.md
   - Correction altimétrique (MNT): elevation.md
   - Garde-fous: guardrails.md
   - Gabarits de périodisation: plans.md
+  - Choisir ses chaussures: shoes.md
   - Ressources:
       - Base de connaissances: resources.md
       - Cycle menstruel (opt-in): cycle-menstruel.md
@@ -138,3 +153,7 @@ nav:
   - Dépannage: troubleshooting.md
   - Marques et métriques: marques.md
   - FAQ: faq.md
+
+# Page views, counted without cookies on the author's server (see assets/hit.js).
+extra_javascript:
+  - assets/hit.js

@@ -25,18 +25,23 @@
 #   ./install.sh --ide copilot      # GitHub Copilot (CLI, VS Code, agent cloud)
 #   ./install.sh --source intervals # Intervals.icu au lieu de Garmin (#68)
 #   ./install.sh --source strava    # Strava au lieu de Garmin (#164)
-#   ./install.sh --cycle-tracking MODE # off (défaut) | garmin | intervals | manual — contexte du cycle menstruel, opt-in (#166)
+#   ./install.sh --source coros     # montre COROS au lieu de Garmin (#168) : relais du MCP officiel, implique --coros
+#   ./install.sh --cycle-tracking MODE # off (défaut) | garmin | intervals | coros | manual — contexte du cycle menstruel, opt-in (#166)
 #   ./install.sh --nutrition-sync MODE # off (défaut) | ask — pousser les apports vers Garmin Connect, opt-in (#167)
 #   ./install.sh --health-source S     # primary (défaut) | openwearables — santé du bilan matinal lue chez Open Wearables, opt-in (#220)
+#   ./install.sh --coros            # montre COROS : relais MCP local + connexion unique (arc_coros_auth.py), avec toute source
 #     --ow-url URL --ow-provider P     #   instance Open Wearables et UN fabricant (oura, whoop, polar…) ; --ow-key-file F importe la clé
 #   ./install.sh --workspace DIR    # données + config IDE dans DIR (dépôt privé), moteur lié
+#   ./install.sh --garmin-tokens DIR  # jetons Garmin propres à ce workspace (plusieurs workspaces, même utilisateur, #127)
+#   ./install.sh --intervals-dir DIR  # identifiants intervals.icu propres à ce workspace (idem, #127)
 #   ./install.sh --agents LISTE     # staff à installer, ex. coach,nutritionist
 #   ./install.sh --no-medical       # tous les agents sauf le médecin
 #   ./install.sh --no-auth          # saute l'authentification Garmin
 #   ./install.sh --use-leanproxy    # mode passerelle leanproxy (power user)
 #   ./install.sh --daily-sync       # cron/launchd : sync Garmin aux heures de [sync].times
+#   ./install.sh --replace-schedule # avec --daily-sync --workspace : remplace aussi la planification de la racine du moteur (migration, #127)
 #   ./install.sh --remote-control   # service Remote Control (le coach dans la poche)
-#   ./install.sh --llm openrouter   # chat + sync sur une API (openrouter|anthropic|openai)
+#   ./install.sh --llm openrouter   # chat + sync sur une API (openrouter|anthropic|openai), un abonnement (chatgpt|copilot) ou l'essai gratuit (openrouter-free)
 #   ./install.sh --chat             # service du chat avec le coach (dashboard)
 #   ./install.sh --telegram         # bot Telegram : retours en un geste, sans LLM (docs/telegram.md)
 #   ./install.sh --dashboard-docker local|traefik # tableau de bord en conteneur, reconstruit par /update-coach
@@ -50,9 +55,17 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # Constantes
 # ---------------------------------------------------------------------------
-# Numéro de la dernière release : fichier VERSION, réécrit par le workflow « Tag a release ».
-VERSION="$(tr -d '[:space:]' 2>/dev/null < "$(dirname "${BASH_SOURCE[0]}")/VERSION" || true)"
+# Version du moteur, comme scripts/arc_version.py : `git describe --tags` dans un dépôt git
+# (le tag fait foi, « Tag a release » ne commite plus VERSION), sinon le fichier VERSION.
+_engine_dir="$(dirname "${BASH_SOURCE[0]}")"
+VERSION=""
+if [[ -e "$_engine_dir/.git" ]] && command -v git >/dev/null 2>&1; then
+    VERSION="$(git -C "$_engine_dir" describe --tags --match 'v[0-9]*' 2>/dev/null || true)"
+    VERSION="${VERSION#v}"
+fi
+[[ -n "$VERSION" ]] || VERSION="$(tr -d '[:space:]' 2>/dev/null < "$_engine_dir/VERSION" || true)"
 VERSION="${VERSION:-inconnue}"
+unset _engine_dir
 # Épinglé à un commit précis, comme INTERVALS_MCP_REF ci-dessous : ce serveur reçoit le
 # mot de passe et le code MFA Garmin à l'authentification, puis tourne à chaque
 # synchronisation — un changement en amont ne doit jamais être exécuté sans relecture.
@@ -78,6 +91,9 @@ INTERVALS_MCP_REF="git+https://github.com/hhopke/intervals-icu-mcp@92a630bfc4ffe
 # est donc lancé depuis ce dossier dédié, hors du projet, comme `$GARMIN_TOKENS_DIR`
 # ci-dessous pour Garmin.
 INTERVALS_ENV_DIR="$HOME/.config/ai-running-coach/intervals-icu-mcp"
+# Dossier historique, conservé à part : INTERVALS_ENV_DIR devient celui DU workspace quand
+# --intervals-dir (ou un .mcp.json qui en porte un) le déplace (#127, resolve_credential_dirs).
+INTERVALS_ENV_DEFAULT="$INTERVALS_ENV_DIR"
 # Source Strava (#164) : serveur MCP communautaire r-huijts/strava-mcp, publié sur npm
 # (`@r-huijts/strava-mcp-server`, bin `strava-mcp-server`, stdio). Épinglé à la version 1.2.1,
 # publiée depuis le commit a68112aa12a88909593db0f4b1ac0f6aebed6e3a (`gitHead` du registre npm) :
@@ -91,9 +107,17 @@ STRAVA_MCP_PKG="@r-huijts/strava-mcp-server@1.2.1"
 # (~/.config/strava-mcp/config.json), jamais ici ni dans une config d'IDE.
 STRAVA_MCP_DIR="$HOME/.config/ai-running-coach/strava-mcp"
 STRAVA_TOKEN_FILE="$HOME/.config/strava-mcp/config.json"
+# Source COROS (#168) : le relais MCP est stdlib, mais la lecture des FIT (`download_fit.py --json`)
+# exige `fitparse`, d'ordinaire embarqué par garmin-mcp ou intervals-icu-mcp — absents avec cette
+# source. Environnement dédié, créé par uv, que download_fit.py et coach_doctor connaissent.
+COROS_FIT_READER_DIR="$HOME/.local/share/ai-running-coach/fit-reader"
 LEANPROXY_BREW_TAP="mmornati/leanproxy-mcp"
 LEANPROXY_FORMULA="leanproxy-mcp"
 GARMIN_TOKENS_DIR="$HOME/.garminconnect"
+# Idem : GARMIN_TOKENS_DIR devient le dossier de jetons DU workspace (--garmin-tokens, #127).
+GARMIN_TOKENS_DEFAULT="$GARMIN_TOKENS_DIR"
+GARMIN_TOKENS_CUSTOM=0      # 1 = GARMINTOKENS posé dans l'env du serveur garmin du .mcp.json
+GARMIN_AUTH_EXTRA=()        # --token-path DIR pour garmin-mcp-auth quand le dossier est propre au workspace
 LEANPROXY_CONFIG_DIR="$HOME/.config/leanproxy"
 LEANPROXY_SERVERS="$HOME/.config/leanproxy_servers.yaml"
 
@@ -120,11 +144,28 @@ GARMIN_NUTRITION_TOOLS="get_custom_foods,get_custom_food_serving_units,get_nutri
 # https://openrouter.ai/api/v1/models et comparé à 7 autres modèles en conditions réelles
 # (docs/dashboard/chat.md, « Quel modèle sur OpenRouter ? ») : le plus fiable et le moins cher.
 # L'ancien « deepseek/deepseek-chat » (V3) annonçait des écritures jamais faites. Forme OpenCode « fournisseur/modèle »
-# (https://opencode.ai/docs/providers). Haiku 4.5 pour le cron (répétitif, contrat
+# (https://opencode.ai/docs/providers). Haiku 5.5 pour le cron (répétitif, contrat
 # vérifié par arc_index.py --validate), Sonnet 5.5 pour le chat.
+# Catalogue complet (source de vérité) : python3 scripts/arc_llm.py providers --json ; un test vérifie
+# que ces constantes y concordent (install.sh doit fonctionner sans python3).
 LLM_OPENROUTER_MODEL="openrouter/deepseek/deepseek-v4.1-flash"
+# Essai gratuit (--llm openrouter-free, #267) : identifiants vérifiés dans https://openrouter.ai/api/v1/models le
+# 2026-10-15 (alternatives : openrouter/nvidia/nemotron-3.5-lightning:free, openrouter/cohere/north-mini-code:free).
+# Choisi par un essai réel du même jour (/log, bilan, /week sur un workspace synthétique, un passage par modèle) :
+# 19/19 contre 17/19 pour les alternatives — méthode et limites dans docs/choisir-son-ia.md#essai-gratuit.
+LLM_OPENROUTER_FREE_MODEL="openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
 LLM_ANTHROPIC_CHAT_MODEL="claude-sonnet-5-5"
-LLM_ANTHROPIC_SYNC_MODEL="claude-haiku-4-5"
+LLM_ANTHROPIC_SYNC_MODEL="claude-haiku-5-5"
+# Abonnements (--llm chatgpt|copilot, #266) : identifiants vérifiés dans models.dev (2026-10-15) et dans la
+# liste d'autorisation du plugin OAuth d'OpenCode v1.18.35 — PAS évalués sur un vrai forfait (approximation
+# du projet). Un test les compare au catalogue (scripts/arc_llm.py).
+LLM_CHATGPT_CHAT_MODEL="openai/gpt-5.4-mini"
+LLM_CHATGPT_SYNC_MODEL="openai/gpt-5.4"
+LLM_COPILOT_CHAT_MODEL="github-copilot/gpt-5.4-mini"
+LLM_COPILOT_SYNC_MODEL="github-copilot/claude-sonnet-5.5"
+# Magasin d'authentification OpenCode dédié au coach (mode 700), hors dépôt et hors workspace : chat ET sync
+# l'utilisent comme XDG_DATA_HOME pour ces deux fournisseurs ([chat|sync].opencode_data_dir).
+LLM_OPENCODE_DATA_DIR="${ARC_OPENCODE_DATA_DIR:-$HOME/.local/share/ai-running-coach/opencode}"
 # Clés API : dans ce fichier (mode 600), jamais dans le TOML ni dans le shell.
 LLM_ENV_FILE="${ARC_LLM_ENV:-$HOME/.config/ai-running-coach/llm.env}"
 # Jeton du bot Telegram (#174) : même discipline (mode 600, hors dépôt, jamais dans le TOML).
@@ -163,14 +204,17 @@ DO_AUTH=1
 IDE="all"          # all | claude | copilot | opencode | gemini | cursor | windsurf
 USE_LEANPROXY=0    # mode passerelle (power user) — défaut : direct
 DAILY_SYNC=0       # cron/launchd de synchronisation Garmin automatique
+REPLACE_SCHEDULE=0 # --replace-schedule : remplace aussi la planification de la racine du moteur (migration, #127)
 WORKSPACE_ARG=""   # --workspace DIR (défaut : le dossier du projet)
+GARMIN_TOKENS_ARG=""  # --garmin-tokens DIR : jetons Garmin propres à ce workspace (#127)
+INTERVALS_DIR_ARG=""  # --intervals-dir DIR : identifiants intervals.icu propres à ce workspace (#127)
 REMOTE_CONTROL=0   # service Claude Code Remote Control (accès mobile)
 AGENTS_ARG=""      # --agents coach,medical,… (défaut : la config, sinon tous)
 ENABLED_AGENTS=""  # résolu par resolve_agents()
 NEW_AGENTS=""      # agents apparus depuis la dernière installation, activés d'office
 PRESET=""          # --preset laptop|coach-server|docker (défaut : aucun)
-SOURCE="garmin"    # --source garmin|intervals|strava (#68, #164) — source de données primaire
-CYCLE_TRACKING="off" # --cycle-tracking off|garmin|intervals|manual (#166) — contexte du cycle, opt-in
+SOURCE="garmin"    # --source garmin|intervals|strava|coros (#68, #164, #168) — source de données primaire
+CYCLE_TRACKING="off" # --cycle-tracking off|garmin|intervals|coros|manual (#166, #168) — contexte du cycle, opt-in
 NUTRITION_SYNC="off" # --nutrition-sync off|ask (#167) — poussée des apports vers Garmin, opt-in
 HEALTH_SOURCE=""   # --health-source primary|openwearables (#220) — santé du bilan matinal, opt-in
 OW_URL=""          # --ow-url URL (avec --health-source openwearables)
@@ -178,9 +222,13 @@ OW_PROVIDER=""     # --ow-provider P (avec --health-source openwearables)
 OW_KEY_FILE_ARG="" # --ow-key-file FICHIER : clé d'API à importer (jamais passée en argument)
 OW_KEY_FILE_DEFAULT="$HOME/.config/ai-running-coach/openwearables.key" # = défaut de [health.openwearables].api_key_file
 HEALTH_EFFECTIVE="primary" # résolu par resolve_health_source()
-LLM_PROVIDER=""    # --llm openrouter|anthropic|openai — chat + sync sur une API
+COROS_ARG=""       # --coros (1) | --no-coros (0) ; vide = garder [coros].mcp de la config
+COROS_RELAY=0      # résolu par resolve_coros()
+LLM_PROVIDER=""    # --llm openrouter|openrouter-free|anthropic|openai|chatgpt|copilot — chat + sync sur une API, un abonnement ou l'essai gratuit
 LLM_MODEL_ARG=""   # --model ID (avec --llm)
 LLM_BASE_URL_ARG="" # --base-url URL (avec --llm openai : API compatible OpenAI)
+SYNC_SUBSCRIPTION=0 # --sync-subscription (1) : avec --llm chatgpt|copilot, met AUSSI la synchronisation sur l'abonnement ; --no-sync-subscription (-1) : jamais
+LLM_CONNECT=0      # --connect : connexion en un clic (openrouter) ou avec son compte (chatgpt|copilot), interactif seulement
 DO_CHAT=0          # --chat : service du chat avec le coach
 CHAT_BUDGET=""     # --chat-budget EUR
 DO_TELEGRAM=0      # --telegram : bot Telegram (retours en un geste, #174)
@@ -232,14 +280,17 @@ Usage :
   ./install.sh                    # installation (mode direct Garmin)
   ./install.sh --preset PRESET    # laptop | coach-server | docker — voir --help ci-dessous
   ./install.sh --ide IDE          # claude | copilot | opencode | gemini | cursor | windsurf
-  ./install.sh --source SOURCE    # garmin (défaut) | intervals | strava — source de données primaire (#68, #164)
-  ./install.sh --cycle-tracking MODE # off (défaut) | garmin | intervals | manual — contexte du cycle menstruel, opt-in (#166)
+  ./install.sh --source SOURCE    # garmin (défaut) | intervals | strava | coros — source de données primaire (#68, #164, #168)
+  ./install.sh --cycle-tracking MODE # off (défaut) | garmin | intervals | coros | manual — contexte du cycle menstruel, opt-in (#166)
   ./install.sh --nutrition-sync MODE # off (défaut) | ask — pousser les apports vers Garmin Connect, opt-in (#167)
   ./install.sh --health-source S  # primary (défaut) | openwearables — santé du bilan matinal chez Open Wearables, opt-in (#220)
+  ./install.sh --coros            # montre COROS : MCP officiel via un relais local, une seule connexion pour toutes les IA (--no-coros : retirer)
   ./install.sh --ow-url URL       # avec --health-source openwearables : adresse de votre instance (http://hôte[:port])
   ./install.sh --ow-provider P    # avec --health-source openwearables : UN fabricant (oura, whoop, polar…)
   ./install.sh --ow-key-file F    # avec --health-source openwearables : importe la clé d'API (copiée hors dépôt, mode 600)
   ./install.sh --workspace DIR    # données + config IDE dans DIR (dépôt privé), moteur lié
+  ./install.sh --garmin-tokens DIR  # source garmin : jetons Garmin propres à ce workspace (GARMINTOKENS du .mcp.json), voir ci-dessous
+  ./install.sh --intervals-dir DIR  # source intervals : identifiants intervals.icu propres à ce workspace, voir ci-dessous
   ./install.sh --agents LISTE     # staff à installer, ex. coach,nutritionist
   ./install.sh --no-medical       # tous les agents sauf le médecin
   ./install.sh --no-auth          # saute l'authentification Garmin
@@ -247,12 +298,16 @@ Usage :
   ./install.sh --use-leanproxy    # mode passerelle leanproxy (power user)
   ./install.sh --skip-leanproxy   # mode direct (annule --use-leanproxy d'un préréglage)
   ./install.sh --daily-sync       # cron/launchd : sync Garmin aux heures de [sync].times
+  ./install.sh --replace-schedule # avec --daily-sync --workspace : remplace aussi la planification de la racine du moteur (migration, #127)
   ./install.sh --sync-runner CLI  # claude | codex | copilot | opencode | gemini | cursor
   ./install.sh --no-daily-sync    # désactive la sync (annule --daily-sync d'un préréglage)
   ./install.sh --remote-control   # service Remote Control (le coach dans la poche)
   ./install.sh --no-remote-control # désactive Remote Control (annule --remote-control d'un préréglage)
-  ./install.sh --llm FOURNISSEUR  # openrouter | anthropic | openai — chat ET sync sur une API (voir ci-dessous)
-  ./install.sh --model ID         # avec --llm : modèle (openrouter : ID OpenRouter ; anthropic : modèle du chat)
+  ./install.sh --llm FOURNISSEUR  # openrouter | openrouter-free | anthropic | openai | chatgpt | copilot — chat ET sync (voir ci-dessous)
+  ./install.sh --model ID         # avec --llm : modèle (openrouter : ID OpenRouter ; openrouter-free : ID finissant par :free ; anthropic, chatgpt, copilot : modèle du chat)
+  ./install.sh --sync-subscription # avec --llm chatgpt|copilot : la synchronisation automatique passe aussi sur l'abonnement
+  ./install.sh --no-sync-subscription # avec --llm chatgpt|copilot : ne touche pas à la synchronisation, même sur une installation neuve
+  ./install.sh --connect          # avec --llm openrouter|openrouter-free|chatgpt|copilot : se connecte dans le navigateur (aucune clé à copier)
   ./install.sh --base-url URL     # avec --llm openai : API compatible OpenAI autre que api.openai.com
   ./install.sh --chat             # active [chat] et installe le service (scripts/coach-chat.sh)
   ./install.sh --chat-budget EUR  # plafond quotidien du chat ([chat].daily_budget_eur)
@@ -265,6 +320,16 @@ Usage :
   ./install.sh --dry-run          # affiche les actions sans rien exécuter
   ./install.sh --help
 
+Plusieurs workspaces sur une même machine, sous le même utilisateur (#127) :
+--garmin-tokens DIR écrit GARMINTOKENS=DIR dans l'env du serveur « garmin » du .mcp.json
+du workspace (donc aussi de ses configs Cursor, Gemini, Windsurf) et authentifie Garmin dans
+CE dossier (garmin-mcp-auth --token-path) ; --intervals-dir DIR place le wrapper run.sh et le
+.env intervals.icu dans DIR (référencé par le .mcp.json). Mémorisés : un rerun sans l'option
+les conserve (aussi dans [credentials] de config/workspace.user.toml), une installation sans option
+ne change rien. --garmin-tokens est incompatible avec --use-leanproxy. La config OpenCode globale
+(~/.config/opencode) n'est alors pas modifiée : l'entrée va dans <workspace>/opencode.json. La planification (cron/launchd) est elle aussi
+propre à chaque workspace : installer le workspace B ne remplace jamais la ligne du workspace A.
+
 --llm écrit à la fois [chat] et [sync] de config/workspace.user.toml. Une valeur
 DÉJÀ posée qui diffère est REMPLACÉE, avec un avertissement « ancien → nouveau »
 et la façon de revenir ; un rerun sans --llm ne touche jamais à ces clés. La clé
@@ -273,6 +338,37 @@ API n'est jamais écrite dans la config : ~/.config/ai-running-coach/llm.env
 ATTENTION : n'exportez PAS ANTHROPIC_API_KEY dans votre shell ou votre profil :
 cela empêche Remote Control de fonctionner (docs/mobile.md). Le chat et la sync
 la lisent dans llm.env et ne la passent qu'à leur propre process.
+Pour changer la SYNCHRONISATION SEULE (chat intact, sans relancer install.sh) :
+python3 scripts/arc_llm.py sync anthropic|openrouter|openai|claude-subscription.
+
+--connect (avec --llm openrouter) lance « scripts/arc_llm.py connect openrouter » : le navigateur
+s'ouvre, vous autorisez le coach, la clé est écrite dans llm.env (mode 600) sans que vous la
+voyiez. Interactif seulement : sans terminal, la commande à lancer vous est indiquée ; avec
+--dry-run, rien n'est ouvert. Sans --connect, rien ne change.
+
+--llm openrouter-free (essai gratuit, #267) : même clé et même connexion qu'openrouter (--connect), modèle
+gratuit « :free » pour le chat ET la sync, rien à payer (aucun budget en euros). Limites dites franchement :
+50 requêtes par jour sans achat de crédits (1 000 après 10 $ achetés au total), 20 par minute — environ un /log
+et quelques questions par jour. CONFIDENTIALITÉ : ces modèles peuvent conserver vos prompts (à vérifier sur les pages
+d'OpenRouter) et NVIDIA déclare s'entraîner dessus : pas de données de santé sensibles (https://openrouter.ai/settings/privacy) ; payant :
+DeepSeek ≈ 0,80 €/mois ou « 10 $ une fois ». Si [sync].mode n'est pas déjà posé dans workspace.user.toml, la
+sync passe en mode « watch » (LLM seulement s'il y a du neuf, pour ménager le quota) ; une valeur déjà posée
+n'est jamais écrasée. Détails : docs/choisir-son-ia.md#essai-gratuit.
+
+--llm chatgpt (ChatGPT Plus ou Pro) et --llm copilot (GitHub Copilot Pro, Pro+, Business, Enterprise)
+utilisent votre abonnement existant, sans clé API : le CHAT passe par OpenCode, qui garde la
+connexion dans un magasin dédié au coach (mode 700, [chat|sync].opencode_data_dir, par défaut
+~/.local/share/ai-running-coach/opencode). Rien n'est facturé au jeton : les limites de votre forfait
+s'appliquent, et le plafond en euros ne compte rien. La SYNCHRONISATION automatique ne passe sur
+l'abonnement que sur une installation NEUVE (aucune installation antérieure : options mémorisées,
+planificateur de la sync, [sync].runner) ou avec
+--sync-subscription : aucune déclaration officielle n'autorise l'usage planifié sans surveillance
+d'un forfait grand public, ce choix doit donc être explicite. Sinon elle garde son exécuteur actuel.
+ARC_OPENCODE_DATA_DIR change le dossier du magasin le temps d'une installation (il est alors écrit dans la
+configuration ; à répéter si vous relancez l'installation). Avec --connect, « scripts/arc_llm.py login
+chatgpt|copilot » est lancé (interactif seulement) ; sinon lancez-le vous-même une fois. --model change
+le modèle du chat (identifiant OpenCode « fournisseur/modèle »). Les modèles par défaut n'ont pas été
+évalués sur un vrai forfait.
 
 --telegram active [telegram].enabled et installe le service du bot. Le jeton du
 bot (BotFather) n'est JAMAIS une option de ligne de commande : ~/.config/ai-running-coach/telegram.env
@@ -419,6 +515,8 @@ while [[ $# -gt 0 ]]; do
         --cycle-tracking) need_value "$@"; CYCLE_TRACKING="$2"; EXPLICIT_CYCLE=1; shift 2 ;;
         --nutrition-sync) need_value "$@"; NUTRITION_SYNC="$2"; EXPLICIT_NUTRITION=1; shift 2 ;;
         --health-source) need_value "$@"; HEALTH_SOURCE="$2"; EXPLICIT_HEALTH=1; shift 2 ;;
+        --coros) COROS_ARG=1; shift ;;
+        --no-coros) COROS_ARG=0; shift ;;
         --ow-url) need_value "$@"; OW_URL="$2"; shift 2 ;;
         --ow-provider) need_value "$@"; OW_PROVIDER="$2"; shift 2 ;;
         --ow-key-file) need_value "$@"; OW_KEY_FILE_ARG="$2"; shift 2 ;;
@@ -427,9 +525,12 @@ while [[ $# -gt 0 ]]; do
         --use-leanproxy) USE_LEANPROXY=1; EXPLICIT_LEANPROXY=1; shift ;;
         --skip-leanproxy) USE_LEANPROXY=0; EXPLICIT_LEANPROXY=1; shift ;;  # rétro-compatibilité
         --workspace) need_value "$@"; WORKSPACE_ARG="$2"; shift 2 ;;
+        --garmin-tokens) need_value "$@"; GARMIN_TOKENS_ARG="$2"; shift 2 ;;
+        --intervals-dir) need_value "$@"; INTERVALS_DIR_ARG="$2"; shift 2 ;;
         --agents) need_value "$@"; AGENTS_ARG="$2"; EXPLICIT_AGENTS=1; shift 2 ;;
         --no-medical) AGENTS_ARG="${AGENTS_ARG:-__all_but__}:medical"; EXPLICIT_AGENTS=1; shift ;;
         --daily-sync) DAILY_SYNC=1; EXPLICIT_DAILY_SYNC=1; shift ;;
+        --replace-schedule) REPLACE_SCHEDULE=1; shift ;;
         --sync-runner) need_value "$@"; SYNC_RUNNER_ARG="$2"; shift 2 ;;
         --no-daily-sync) DAILY_SYNC=0; EXPLICIT_DAILY_SYNC=1; shift ;;  # annule --daily-sync composé par un préréglage
         --remote-control) REMOTE_CONTROL=1; EXPLICIT_REMOTE_CONTROL=1; shift ;;
@@ -437,6 +538,9 @@ while [[ $# -gt 0 ]]; do
         --llm) need_value "$@"; LLM_PROVIDER="$2"; shift 2 ;;
         --model) need_value "$@"; LLM_MODEL_ARG="$2"; shift 2 ;;
         --base-url) need_value "$@"; LLM_BASE_URL_ARG="$2"; shift 2 ;;
+        --connect) LLM_CONNECT=1; shift ;;
+        --sync-subscription) SYNC_SUBSCRIPTION=1; shift ;;
+        --no-sync-subscription) SYNC_SUBSCRIPTION=-1; shift ;;
         --chat) DO_CHAT=1; shift ;;
         --chat-budget) need_value "$@"; CHAT_BUDGET="$2"; shift 2 ;;
         --telegram) DO_TELEGRAM=1; shift ;;
@@ -471,21 +575,41 @@ fi
 if [[ -n "$LLM_PROVIDER" ]]; then
     case "$LLM_PROVIDER" in
         openrouter|anthropic) ;;
+        openrouter-free)
+            [[ -z "$LLM_MODEL_ARG" || "$LLM_MODEL_ARG" == *:free ]] \
+                || die "--llm openrouter-free n'accepte qu'un modèle gratuit (identifiant finissant par :free, ex. nvidia/nemotron-3.5-lightning:free) ; pour un modèle payant, utilisez --llm openrouter." ;;
         openai) [[ -n "$LLM_MODEL_ARG" ]] || die "--llm openai exige --model (ex. --model gpt-4.1-mini ; ajoutez --base-url pour une autre API compatible OpenAI)." ;;
-        *) die "Fournisseur LLM inconnu : « $LLM_PROVIDER ». Valides : openrouter, anthropic, openai (voir --help)." ;;
+        chatgpt|copilot) ;;
+        *) die "Fournisseur LLM inconnu : « $LLM_PROVIDER ». Valides : openrouter, openrouter-free, anthropic, openai, chatgpt, copilot (voir --help)." ;;
     esac
     if [[ -n "$LLM_BASE_URL_ARG" && "$LLM_PROVIDER" == "anthropic" ]]; then
         die "--base-url n'a pas de sens avec --llm anthropic (utilisez --llm openai pour une API compatible OpenAI)."
     fi
+    if [[ -n "$LLM_BASE_URL_ARG" && ( "$LLM_PROVIDER" == "chatgpt" || "$LLM_PROVIDER" == "copilot" ) ]]; then
+        die "--base-url n'a pas de sens avec --llm $LLM_PROVIDER (abonnement : aucune URL ni clé)."
+    fi
+    # Un modèle d'un autre fournisseur donnerait « openai/github-copilot/x » : refusé net.
+    if [[ "$LLM_PROVIDER" == "chatgpt" && "$LLM_MODEL_ARG" == */* && "$LLM_MODEL_ARG" != openai/* ]]; then
+        die "--model $LLM_MODEL_ARG : un modèle ChatGPT s'écrit « gpt-5.4 » ou « openai/gpt-5.4 » (pas d'autre fournisseur)."
+    fi
+    if [[ "$LLM_PROVIDER" == "copilot" && "$LLM_MODEL_ARG" == */* && "$LLM_MODEL_ARG" != github-copilot/* ]]; then
+        die "--model $LLM_MODEL_ARG : un modèle Copilot s'écrit « gpt-5.4-mini » ou « github-copilot/gpt-5.4-mini » (pas d'autre fournisseur)."
+    fi
 elif [[ -n "$LLM_MODEL_ARG" || -n "$LLM_BASE_URL_ARG" ]]; then
     die "--model et --base-url s'utilisent avec --llm (voir --help)."
+fi
+if [[ "$SYNC_SUBSCRIPTION" -ne 0 && "$LLM_PROVIDER" != "chatgpt" && "$LLM_PROVIDER" != "copilot" ]]; then
+    die "--sync-subscription et --no-sync-subscription s'utilisent avec --llm chatgpt ou --llm copilot."
+fi
+if [[ "$LLM_CONNECT" -eq 1 && "$LLM_PROVIDER" != "openrouter" && "$LLM_PROVIDER" != "openrouter-free" && "$LLM_PROVIDER" != "chatgpt" && "$LLM_PROVIDER" != "copilot" ]]; then
+    die "--connect s'utilise avec --llm openrouter, openrouter-free, chatgpt ou copilot (connexion sans clé à copier ; pour les autres fournisseurs, collez la clé dans llm.env — docs/choisir-son-ia.md)."
 fi
 
 # Valide $CYCLE_TRACKING (même principe que validate_source).
 validate_cycle_tracking() {
     case "$CYCLE_TRACKING" in
-        off|garmin|intervals|manual) ;;
-        *) die "Mode de suivi du cycle inconnu : « $CYCLE_TRACKING ». Valides : off, garmin, intervals, manual (voir --help)." ;;
+        off|garmin|intervals|coros|manual) ;;
+        *) die "Mode de suivi du cycle inconnu : « $CYCLE_TRACKING ». Valides : off, garmin, intervals, coros, manual (voir --help)." ;;
     esac
 }
 if [[ "$EXPLICIT_CYCLE" -eq 1 ]]; then
@@ -557,8 +681,8 @@ fi
 # config existante).
 validate_source() {
     case "$SOURCE" in
-        garmin|intervals|strava) ;;
-        *) die "Source de données inconnue : « $SOURCE ». Valides : garmin, intervals, strava (voir --help)." ;;
+        garmin|intervals|strava|coros) ;;
+        *) die "Source de données inconnue : « $SOURCE ». Valides : garmin, intervals, strava, coros (voir --help)." ;;
     esac
     if [[ "$SOURCE" != "garmin" && "$USE_LEANPROXY" -eq 1 ]]; then
         die "--use-leanproxy ne route que le serveur garmin — incompatible avec --source $SOURCE (voir --help)."
@@ -660,6 +784,9 @@ stale_mcp_server_names() {
     case "$SOURCE" in
         intervals) echo "garmin strava" ;;
         strava) echo "garmin intervals" ;;
+        # COROS (#168) : le relais `coros` devient le serveur primaire. Il n'est jamais « périmé » pour
+        # les autres sources : il reste piloté par --coros / --no-coros ([coros].mcp).
+        coros) echo "garmin intervals strava" ;;
         *) echo "intervals strava" ;;
     esac
 }
@@ -748,7 +875,7 @@ link_agents() {
     for existing in "$link"/*.md; do
         [[ -L "$existing" ]] || continue
         base="$(basename "$existing" .md)"
-        if ! printf '%s\n' $ENABLED_AGENTS | grep -qx "$base" || [[ ! -e "$existing" ]]; then
+        if ! grep -qx "$base" <<<"$(printf '%s\n' $ENABLED_AGENTS)" || [[ ! -e "$existing" ]]; then
             rm -f "$existing"
             ok "Agent retiré : $base"
         fi
@@ -895,7 +1022,7 @@ resolve_agents() {
                 || known=""
             [[ -n "${known// /}" ]] || known="$LEGACY_KNOWN_AGENTS"
             for name in $available; do
-                printf '%s\n' $known $requested | grep -qx "$name" && continue
+                grep -qx "$name" <<<"$(printf '%s\n' $known $requested)" && continue
                 NEW_AGENTS="$NEW_AGENTS $name"
             done
             NEW_AGENTS="${NEW_AGENTS# }"
@@ -907,7 +1034,7 @@ resolve_agents() {
     ENABLED_AGENTS=""
     for name in $requested; do
         [[ -n "$name" ]] || continue
-        printf '%s\n' "$available" | grep -qx "$name" \
+        grep -qx "$name" <<<"$available" \
             || die "Agent inconnu : « $name ». Disponibles : $(all_agents | tr '\n' ' ')"
         keep=1
         for skip in $(printf '%s' "$excluded" | tr ',' ' '); do
@@ -921,11 +1048,11 @@ resolve_agents() {
     if [[ -n "$NEW_AGENTS" ]]; then
         local without=""
         for name in $ENABLED_AGENTS; do
-            printf '%s\n' $NEW_AGENTS | grep -qx "$name" || without="$without,$name"
+            grep -qx "$name" <<<"$(printf '%s\n' $NEW_AGENTS)" || without="$without,$name"
         done
         ok "Nouvel agent activé : $NEW_AGENTS — pour le retirer : ./install.sh --agents ${without#,}"
     fi
-    printf '%s\n' $ENABLED_AGENTS | grep -qx coach \
+    grep -qx coach <<<"$(printf '%s\n' $ENABLED_AGENTS)" \
         || die "L'agent « coach » est indispensable : c'est lui qui planifie et pousse vers Garmin."
     log "Staff : $ENABLED_AGENTS"
 }
@@ -960,6 +1087,94 @@ resolve_source() {
     log "Source de données : $SOURCE"
 }
 
+# Dossiers d'identifiants PROPRES au workspace (#127) : plusieurs workspaces (un par membre d'un
+# foyer) sous le même utilisateur ne doivent ni partager leurs jetons Garmin ni leurs identifiants
+# intervals.icu. Précédence : option explicite, sinon la valeur DÉJÀ posée dans le .mcp.json du
+# workspace (un rerun sans option ne retire jamais ce qu'un run précédent a écrit), sinon le dossier
+# historique — une installation qui n'utilise rien de cela est strictement inchangée.
+normalize_cred_dir() {
+    local flag="$1" value="$2"
+    [[ "$value" != *$'\n'* ]] || die "$flag : chemin sur plusieurs lignes refusé."
+    value="${value/#\~/$HOME}"
+    [[ "$value" == /* ]] || value="$INSTALL_CWD/${value#./}"
+    while [[ "${#value}" -gt 1 && "$value" == */ ]]; do value="${value%/}"; done
+    printf '%s' "$value"
+}
+
+# Valeur mémorisée par workspace dans config/workspace.user.toml, section [credentials] (#127) : survit à un
+# changement de source (garmin -> intervals -> garmin), que le .mcp.json, lui, ne conserve pas.
+credential_setting() {
+    have python3 || return 0
+    python3 "$PROJECT_ROOT/scripts/coach_config.py" get \
+        --workspace "$WORKSPACE_ROOT" --section credentials --key "$1" 2>/dev/null || true
+}
+
+persist_credential_dirs() {
+    local key value
+    for key in garmin_tokens intervals_dir; do
+        case "$key" in
+            garmin_tokens) value="$([[ -z "$GARMIN_TOKENS_ARG" ]] || printf '%s' "$GARMIN_TOKENS_DIR")" ;;
+            intervals_dir) value="$([[ -z "$INTERVALS_DIR_ARG" ]] || printf '%s' "$INTERVALS_ENV_DIR")" ;;
+        esac
+        [[ -n "$value" ]] || continue
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} [credentials].$key = $value"
+            continue
+        fi
+        have python3 || return 0
+        python3 "$PROJECT_ROOT/scripts/coach_config.py" set \
+            --workspace "$WORKSPACE_ROOT" --section credentials --key "$key" --value "$value" >/dev/null \
+            || warn "Impossible d'écrire [credentials].$key — vérifiez config/workspace.user.toml."
+    done
+}
+
+resolve_credential_dirs() {
+    local existing=""
+    if [[ -n "$GARMIN_TOKENS_ARG" ]]; then
+        [[ "$SOURCE" == "garmin" ]] \
+            || die "--garmin-tokens ne s'applique qu'à la source garmin (source retenue : $SOURCE)."
+        GARMIN_TOKENS_DIR="$(normalize_cred_dir --garmin-tokens "$GARMIN_TOKENS_ARG")"
+        GARMIN_TOKENS_CUSTOM=1
+    elif [[ "$SOURCE" == "garmin" ]] && have python3; then
+        existing="$(python3 "$PROJECT_ROOT/scripts/arc_credentials.py" garmin-tokens-mcp \
+            --workspace "$WORKSPACE_ROOT" 2>/dev/null || true)"
+        [[ -n "$existing" ]] || existing="$(credential_setting garmin_tokens)"
+        if [[ -n "$existing" ]]; then
+            GARMIN_TOKENS_DIR="$existing"
+            GARMIN_TOKENS_CUSTOM=1
+        fi
+    fi
+    if [[ "$GARMIN_TOKENS_CUSTOM" -eq 1 ]]; then
+        # La passerelle leanproxy lance garmin-mcp sans l'env du .mcp.json (il lit ~/.garminconnect) : un
+        # dossier propre au workspace y serait ignoré en silence. Refus net plutôt qu'une config cassée.
+        [[ "$USE_LEANPROXY" -eq 0 ]] \
+            || die "Jetons Garmin propres à ce workspace ($GARMIN_TOKENS_DIR) incompatibles avec le mode passerelle (--use-leanproxy) : la passerelle lit ~/.garminconnect. Retirez --use-leanproxy, ou les jetons propres (--garmin-tokens, [credentials].garmin_tokens de config/workspace.user.toml, GARMINTOKENS du .mcp.json) — voir docs/garmin-setup.md."
+        GARMIN_AUTH_EXTRA=(--token-path "$GARMIN_TOKENS_DIR")
+        log "Jetons Garmin propres à ce workspace : $GARMIN_TOKENS_DIR"
+    fi
+    if [[ -n "$INTERVALS_DIR_ARG" ]]; then
+        [[ "$SOURCE" == "intervals" ]] \
+            || die "--intervals-dir ne s'applique qu'à la source intervals (source retenue : $SOURCE)."
+        INTERVALS_ENV_DIR="$(normalize_cred_dir --intervals-dir "$INTERVALS_DIR_ARG")"
+    elif have python3; then
+        existing="$(python3 "$PROJECT_ROOT/scripts/arc_credentials.py" intervals-dir \
+            --workspace "$WORKSPACE_ROOT" 2>/dev/null || true)"
+        if [[ -z "$existing" || "$existing" == "$INTERVALS_ENV_DEFAULT" ]]; then
+            existing="$(credential_setting intervals_dir)"
+        fi
+        [[ -z "$existing" ]] || INTERVALS_ENV_DIR="$existing"
+    fi
+    if [[ "$INTERVALS_ENV_DIR" != "$INTERVALS_ENV_DEFAULT" ]]; then
+        log "Identifiants intervals.icu propres à ce workspace : $INTERVALS_ENV_DIR"
+    fi
+}
+
+# Vrai quand les identifiants de ce workspace ne sont pas ceux par défaut : les configs GLOBALES de
+# l'utilisateur (OpenCode) ne doivent alors pas être écrasées par une entrée propre à ce workspace.
+workspace_credentials_custom() {
+    [[ "$GARMIN_TOKENS_DIR" != "$GARMIN_TOKENS_DEFAULT" || "$INTERVALS_ENV_DIR" != "$INTERVALS_ENV_DEFAULT" ]]
+}
+
 # Détermine le mode de suivi du cycle (#166) : --cycle-tracking (explicite), sinon
 # [health].cycle_tracking de la configuration EXISTANTE, sinon "off". Une valeur invalide
 # EN CONFIG est traitée comme "off" avec un avertissement (jamais un échec : l'installation
@@ -979,9 +1194,9 @@ resolve_cycle_tracking() {
             # serait « garmin » pour les agents mais « off » ici — outils appelés mais jamais exposés.
             previous="$(printf '%s' "$previous" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
             case "$previous" in
-                off|garmin|intervals|manual) CYCLE_TRACKING="$previous" ;;
+                off|garmin|intervals|coros|manual) CYCLE_TRACKING="$previous" ;;
                 "") ;;
-                *) warn "[health].cycle_tracking = « $previous » invalide (off, garmin, intervals, manual) — traité comme « off »." ;;
+                *) warn "[health].cycle_tracking = « $previous » invalide (off, garmin, intervals, coros, manual) — traité comme « off »." ;;
             esac
         fi
     fi
@@ -990,7 +1205,9 @@ resolve_cycle_tracking() {
             GARMIN_TOOL_WHITELIST="$GARMIN_TOOL_WHITELIST,$GARMIN_CYCLE_TOOLS"
             log "Suivi du cycle (opt-in) : outils get_menstrual_* ajoutés à la liste blanche garmin"
         else
-            if [[ "$SOURCE" == "strava" ]]; then
+            if [[ "$SOURCE" == "coros" ]]; then
+                warn "cycle_tracking = garmin avec la source COROS : utilisez « coros » (queryMenstruationCycles) ou « manual » (voir docs/cycle-menstruel.md)."
+            elif [[ "$SOURCE" == "strava" ]]; then
                 warn "cycle_tracking = garmin avec la source Strava : Strava n'expose aucune donnée de cycle — les agents retomberont sur « manual » (voir docs/cycle-menstruel.md)."
             else
                 warn "cycle_tracking = garmin sans source Garmin : aucun outil à exposer — utilisez « intervals » (champ menstrualPhase) ou « manual » (voir docs/configuration.md)."
@@ -998,6 +1215,8 @@ resolve_cycle_tracking() {
         fi
     elif [[ "$CYCLE_TRACKING" == "intervals" && "$SOURCE" != "intervals" ]]; then
         warn "cycle_tracking = intervals sans source intervals.icu : les agents retomberont sur la déclaration manuelle (voir docs/configuration.md)."
+    elif [[ "$CYCLE_TRACKING" == "coros" && "$SOURCE" != "coros" ]]; then
+        warn "cycle_tracking = coros sans source COROS : les agents retomberont sur la déclaration manuelle (voir docs/configuration.md)."
     fi
 }
 
@@ -1053,7 +1272,7 @@ resolve_nutrition_sync() {
             GARMIN_TOOL_WHITELIST="$GARMIN_TOOL_WHITELIST,$GARMIN_NUTRITION_TOOLS"
             log "Synchronisation nutrition (opt-in) : outils de journal alimentaire et d'hydratation ajoutés à la liste blanche garmin"
         else
-            # intervals.icu et Strava (#164) n'ont ni journal alimentaire ni hydratation : rien à pousser.
+            # intervals.icu, Strava (#164) et COROS (#168) n'ont ni journal alimentaire ni hydratation : rien à pousser.
             warn "[nutrition].garmin_sync = « ask » indisponible avec [data].source = « $SOURCE » (journal alimentaire et hydratation propres à Garmin Connect) — aucun outil exposé (voir docs/nutrition-garmin.md)."
         fi
     fi
@@ -1325,7 +1544,9 @@ ensure_workspace_gitignore() {
     local end_marker="# fin du bloc ai-running-coach"
     if [[ -f "$gi" ]] && grep -qF "$marker" "$gi"; then
         local missing=() entry
-        for entry in "${WORKSPACE_IGNORES[@]}"; do
+        # opencode.json de projet : généré (identifiants propres au workspace, #127) seulement dans ce cas ;
+        # le bloc des installations par défaut reste octet pour octet celui d'avant.
+        for entry in "${WORKSPACE_IGNORES[@]}" $(workspace_credentials_custom && printf '%s' /opencode.json); do
             grep -qxF -- "$entry" "$gi" || missing+=("$entry")
         done
         if [[ ${#missing[@]} -eq 0 ]]; then
@@ -1391,6 +1612,8 @@ __pycache__/
 $end_marker
 GITIGNORE
     ok "Bloc ai-running-coach ajouté à $gi"
+    # Identifiants propres au workspace : le bloc tout juste écrit reçoit aussi /opencode.json.
+    if workspace_credentials_custom; then ensure_workspace_gitignore; fi
 }
 
 prepare_workspace() {
@@ -1477,7 +1700,8 @@ install_uv() {
 # Relancé par scripts/daily-sync.sh après chaque run (fichier recréé au umask par une
 # reconnexion). Contrôlé par /coach-doctor (check `garmin_token_perms`).
 garmin_token_dirs() {
-    printf '%s\n' "$GARMIN_TOKENS_DIR"
+    printf '%s\n' "$GARMIN_TOKENS_DEFAULT"
+    [[ "$GARMIN_TOKENS_DIR" == "$GARMIN_TOKENS_DEFAULT" ]] || printf '%s\n' "$GARMIN_TOKENS_DIR"
     local custom
     custom="$(python3 -c '
 import json, os, sys
@@ -1488,7 +1712,7 @@ except Exception:
 if isinstance(value, str) and value:
     print(os.path.expanduser(value))
 ' "$WORKSPACE_ROOT/.mcp.json" 2>/dev/null || true)"
-    [[ -z "$custom" || "$custom" == "$GARMIN_TOKENS_DIR" ]] || printf '%s\n' "$custom"
+    [[ -z "$custom" || "$custom" == "$GARMIN_TOKENS_DEFAULT" || "$custom" == "$GARMIN_TOKENS_DIR" ]] || printf '%s\n' "$custom"
 }
 
 restrict_garmin_tokens() {
@@ -1563,6 +1787,15 @@ upgrade_garmin_pin_if_needed() {
         || warn "Mise à jour de garmin-mcp échouée — l'ancienne version reste en place (voir /coach-doctor)."
 }
 
+# Commande d'authentification Garmin, telle qu'affichée : avec --token-path si le dossier est propre au workspace.
+garmin_auth_cmd() {
+    if [[ "$GARMIN_TOKENS_CUSTOM" -eq 1 ]]; then
+        printf 'uv run garmin-mcp-auth --token-path "%s"' "$GARMIN_TOKENS_DIR"
+    else
+        printf 'uv run garmin-mcp-auth'
+    fi
+}
+
 install_garmin_mcp() {
     log "Installation de garmin-mcp (accès Garmin Connect)"
     if have garmin-mcp; then
@@ -1581,22 +1814,26 @@ install_garmin_mcp() {
 
     if [[ "$DO_AUTH" -eq 1 ]]; then
         log "Authentification Garmin Connect (une seule fois, tokens valides ~6 mois)"
+        # Dossier propre au workspace : --token-path (GARMIN_AUTH_EXTRA), dossier créé en 700.
+        if [[ "$GARMIN_TOKENS_CUSTOM" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+            mkdir -p "$GARMIN_TOKENS_DIR" && chmod 700 "$GARMIN_TOKENS_DIR" 2>/dev/null || true
+        fi
         if [[ -f "$GARMIN_TOKENS_DIR/garmin_tokens.json" ]]; then
             if [[ "$DRY_RUN" -eq 1 ]]; then
                 warn "Tokens présents — validité non vérifiée (dry-run)."
-            elif uv run garmin-mcp-auth --verify; then
+            elif uv run garmin-mcp-auth ${GARMIN_AUTH_EXTRA[@]+"${GARMIN_AUTH_EXTRA[@]}"} --verify; then
                 ok "Tokens Garmin valides (vérifiés)"
             else
                 warn "Tokens présents mais invalides/expirés — relance de l'authentification"
-                run uv run garmin-mcp-auth
+                run uv run garmin-mcp-auth ${GARMIN_AUTH_EXTRA[@]+"${GARMIN_AUTH_EXTRA[@]}"}
             fi
         else
             warn "Aucun token trouvé dans $GARMIN_TOKENS_DIR"
             warn "L'authentification interactive va démarrer (email + mot de passe + éventuel MFA)."
-            run uv run garmin-mcp-auth
+            run uv run garmin-mcp-auth ${GARMIN_AUTH_EXTRA[@]+"${GARMIN_AUTH_EXTRA[@]}"}
         fi
     else
-        warn "Authentification Garmin sautée (--no-auth). Lancez 'uv run garmin-mcp-auth' plus tard."
+        warn "Authentification Garmin sautée (--no-auth). Lancez '$(garmin_auth_cmd)' plus tard."
     fi
 }
 
@@ -1845,6 +2082,24 @@ install_strava_mcp() {
 }
 
 # ---------------------------------------------------------------------------
+# 2quater. lecteur de FIT pour la source COROS (--source coros, #168)
+# ---------------------------------------------------------------------------
+# Le serveur COROS (relais du projet, configure_coros) n'a rien à installer ; seul `fitparse`
+# manque pour lire les FIT téléchargés. Un environnement uv dédié, jamais le Python système.
+install_coros_fit_reader() {
+    log "Lecteur de FIT pour la source COROS ($COROS_FIT_READER_DIR)"
+    local py="$COROS_FIT_READER_DIR/bin/python3"
+    if [[ -x "$py" ]] && "$py" -c 'import fitparse' 2>/dev/null; then
+        ok "fitparse déjà présent"
+        return 0
+    fi
+    [[ -x "$py" ]] || run uv venv --python 3.12 "$COROS_FIT_READER_DIR" \
+        || { warn "Environnement du lecteur de FIT non créé — download_fit.py --json indisponible (voir /coach-doctor)"; return 0; }
+    run uv pip install --python "$py" fitparse \
+        || warn "fitparse non installé — download_fit.py --json indisponible (voir /coach-doctor)"
+}
+
+# ---------------------------------------------------------------------------
 # 3. leanproxy-mcp (optionnel — mode power user)
 # ---------------------------------------------------------------------------
 install_leanproxy() {
@@ -1987,12 +2242,21 @@ mcp_server_value() {
         mcp_server_value_intervals
     elif [[ "$SOURCE" == "strava" ]]; then
         mcp_server_value_strava
+    elif [[ "$SOURCE" == "coros" ]]; then
+        mcp_server_value_coros
     elif [[ "$USE_LEANPROXY" -eq 1 ]]; then
         printf '{"command": "leanproxy-mcp", "args": []}'
     else
-        printf '{"command": "garmin-mcp", "args": ["stdio"], "env": {"GARMIN_ENABLED_TOOLS": "%s"}}' \
-            "$GARMIN_TOOL_WHITELIST"
+        printf '{"command": "garmin-mcp", "args": ["stdio"], "env": {"GARMIN_ENABLED_TOOLS": "%s"%s}}' \
+            "$GARMIN_TOOL_WHITELIST" "$(garmin_tokens_env_fragment)"
     fi
+}
+
+# Fragment JSON « , "GARMINTOKENS": "…" » de l'env du serveur garmin (#127) ; vide par défaut, donc
+# la valeur écrite est octet pour octet celle d'avant. garmin-mcp lit GARMINTOKENS à chaque démarrage.
+garmin_tokens_env_fragment() {
+    [[ "$GARMIN_TOKENS_CUSTOM" -eq 1 ]] || return 0
+    printf ', "GARMINTOKENS": "%s"' "$(json_escape "$GARMIN_TOKENS_DIR")"
 }
 
 mcp_server_value_opencode() {
@@ -2000,11 +2264,13 @@ mcp_server_value_opencode() {
         mcp_server_value_intervals_opencode
     elif [[ "$SOURCE" == "strava" ]]; then
         mcp_server_value_strava_opencode
+    elif [[ "$SOURCE" == "coros" ]]; then
+        mcp_server_value_coros_opencode
     elif [[ "$USE_LEANPROXY" -eq 1 ]]; then
         printf '{"type": "local", "command": ["leanproxy-mcp"], "enabled": true}'
     else
-        printf '{"type": "local", "command": ["garmin-mcp", "stdio"], "environment": {"GARMIN_ENABLED_TOOLS": "%s"}, "enabled": true}' \
-            "$GARMIN_TOOL_WHITELIST"
+        printf '{"type": "local", "command": ["garmin-mcp", "stdio"], "environment": {"GARMIN_ENABLED_TOOLS": "%s"%s}, "enabled": true}' \
+            "$GARMIN_TOOL_WHITELIST" "$(garmin_tokens_env_fragment)"
     fi
 }
 
@@ -2014,6 +2280,8 @@ mcp_server_name() {
         echo "intervals"
     elif [[ "$SOURCE" == "strava" ]]; then
         echo "strava"
+    elif [[ "$SOURCE" == "coros" ]]; then
+        echo "coros"
     elif [[ "$USE_LEANPROXY" -eq 1 ]]; then
         echo "leanproxy"
     else
@@ -2029,10 +2297,23 @@ write_opencode_config() {
     # ~/.config/opencode/opencode.json est GLOBAL : d'autres projets y déclarent
     # leurs propres serveurs MCP. On insère la clé, on ne réécrit pas le fichier.
     local cfg="$HOME/.config/opencode/opencode.json"
-    cleanup_stale_mcp_server "$cfg" mcp
-    merge_json_key "$cfg" mcp "$(mcp_server_name)" "$(mcp_server_value_opencode)" \
-        '{"$schema": "https://opencode.ai/config.json"}'
-    ok "Serveur MCP $(mcp_server_name) présent dans $cfg"
+    if workspace_credentials_custom; then
+        # Identifiants propres à CE workspace (#127) : ce fichier est partagé par tous les workspaces de
+        # l'utilisateur, y écrire l'entrée de celui-ci casserait les autres. OpenCode fusionne le
+        # opencode.json GLOBAL avec celui de la RACINE DU PROJET (le projet prime, https://opencode.ai/docs/config/) :
+        # l'entrée propre à ce workspace va là, fusionnée sans toucher aux autres clés de l'utilisateur.
+        # (OpenCode ne lit pas le .mcp.json.) Fichier généré, gitignoré avec les autres.
+        local project_cfg="$WORKSPACE_ROOT/opencode.json"
+        cleanup_stale_mcp_server "$project_cfg" mcp
+        merge_json_key "$project_cfg" mcp "$(mcp_server_name)" "$(mcp_server_value_opencode)" \
+            '{"$schema": "https://opencode.ai/config.json"}'
+        ok "Serveur MCP $(mcp_server_name) présent dans $project_cfg ($cfg global non modifié)"
+    else
+        cleanup_stale_mcp_server "$cfg" mcp
+        merge_json_key "$cfg" mcp "$(mcp_server_name)" "$(mcp_server_value_opencode)" \
+            '{"$schema": "https://opencode.ai/config.json"}'
+        ok "Serveur MCP $(mcp_server_name) présent dans $cfg"
+    fi
     # Agents/skills : OpenCode lit .opencode/ à la racine du projet.
     if [[ "$DRY_RUN" -eq 0 ]]; then
         mkdir -p "$WORKSPACE_ROOT/.opencode"
@@ -2076,7 +2357,33 @@ write_claude_config() {
             mcp_server_key_exists "$cfg" mcpServers "$stale" || unapprove_claude_project_mcp "$stale"
         done
     fi
+    # Première installation : le hook crée settings.json, les permissions le réécrivent aussitôt ;
+    # la sauvegarde .bak d'un fichier que nous venons de créer n'a pas de sens.
+    local settings_file="$WORKSPACE_ROOT/.claude/settings.json" settings_existed=1
+    [[ -f "$settings_file" ]] || settings_existed=0
     install_claude_update_hook
+    install_claude_permissions
+    [[ "$settings_existed" -eq 1 || "$DRY_RUN" -eq 1 ]] || rm -f "$settings_file.bak"
+}
+
+# Pré-autorise ce que le coach fait en continu (lectures Garmin/intervals.icu/Strava/COROS, web, dossiers
+# de données, scripts du moteur) dans .claude/settings.json : sans cela Claude Code redemande à chaque
+# outil MCP et chaque URL. Les écritures distantes restent soumises à approbation, sauf
+# [permissions].remote_writes = "allow" dans config/workspace.user.toml. Règles de l'utilisateur conservées.
+install_claude_permissions() {
+    local settings="$WORKSPACE_ROOT/.claude/settings.json" writes web
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} permissions Claude Code (lectures, web, données) dans $settings"
+        return 0
+    fi
+    have python3 || { warn "python3 absent : permissions Claude Code non installées."; return 0; }
+    writes="$(python3 "$PROJECT_ROOT/scripts/coach_config.py" get --workspace "$WORKSPACE_ROOT" \
+        --section permissions --key remote_writes --default ask 2>/dev/null || echo ask)"
+    web="$(python3 "$PROJECT_ROOT/scripts/coach_config.py" get --workspace "$WORKSPACE_ROOT" \
+        --section permissions --key web --default open 2>/dev/null || echo open)"
+    python3 "$PROJECT_ROOT/scripts/coach_config.py" set-claude-permissions --file "$settings" \
+        --remote-writes "$writes" --web "$web" --engine "$PROJECT_ROOT" >/dev/null \
+        || die "Échec de la mise à jour des permissions de $settings (voir le message ci-dessus ; [permissions] dans workspace.user.toml)."
 }
 
 # Hook SessionStart (nouvelles sessions seulement, pas les reprises) : si une release plus
@@ -2189,20 +2496,28 @@ write_cursor_config() {
     # Listes partagées avec la synchronisation headless : scripts/arc_sync_tools.py.
     local sync_tools="$PROJECT_ROOT/scripts/arc_sync_tools.py"
     local server tool mcp_deny=""
-    case "$SOURCE" in intervals|strava) server="$SOURCE" ;; *) server="garmin" ;; esac
+    case "$SOURCE" in intervals|strava|coros) server="$SOURCE" ;; *) server="garmin" ;; esac
     for tool in $(python3 "$sync_tools" write "$server"); do
         mcp_deny+=",\"Mcp($server:$tool)\""
     done
+    # Relais COROS (--coros) : `--force` approuverait aussi ses écritures (noms camelCase, hors préfixes).
+    if [[ "$COROS_RELAY" -eq 1 && "$server" != "coros" ]]; then
+        for tool in $(python3 "$sync_tools" write coros); do
+            mcp_deny+=",\"Mcp(coros:$tool)\""
+        done
+    fi
     # Santé lue chez Open Wearables avec des activités Garmin (#220) : les outils santé Garmin sont refusés
     # aussi (une seule source santé par jour). Quand on revient à « primary », on retire ces seules entrées.
-    local health_denied="" want_health_deny=0
-    if [[ "$HEALTH_EFFECTIVE" == "openwearables" && "$server" == "garmin" ]]; then
+    # COROS (#168) : même règle avec la source COROS (outils santé COROS).
+    local health_denied="" want_health_deny=0 health_server="garmin"
+    [[ "$server" == "coros" ]] && health_server="coros"
+    if [[ "$HEALTH_EFFECTIVE" == "openwearables" && "$server" == "$health_server" ]]; then
         want_health_deny=1
     fi
-    health_denied="$(python3 "$sync_tools" health-denied garmin --deny-health | tr '\n' ' ')"
+    health_denied="$(python3 "$sync_tools" health-denied "$health_server" --deny-health | tr '\n' ' ')"
     if [[ "$want_health_deny" -eq 1 ]]; then
         for tool in $health_denied; do
-            mcp_deny+=",\"Mcp(garmin:$tool)\""
+            mcp_deny+=",\"Mcp($health_server:$tool)\""
         done
     fi
     # Fusion par listes : les règles allow/deny ajoutées par l'utilisateur sont conservées.
@@ -2210,14 +2525,14 @@ write_cursor_config() {
         '{"allow":["Read(**)","Write(activities/**)","Write(medical/**)","Write(nutrition/**)","Write(planning/**)","Write(rapports/**)","Write(gear/**)","Shell(python3)"],"deny":["Write(scripts/**)","Write(skills/**)","Write(local/**)","Write(config/**)","Write(.mcp.json)","Write(.cursor/**)","Write(.github/**)","Write(.gemini/**)","Write(.claude/**)","Write(.opencode/**)","Write(install.sh)","Read(**/.env*)","Shell(rm)","Shell(git)","Shell(gh)"'"$mcp_deny"']}' \
         "" union
     if [[ "$want_health_deny" -eq 0 && "$DRY_RUN" -eq 0 && -f "$permissions" ]] && have python3; then
-        python3 - "$permissions" "$health_denied" <<'PYEOF' || warn "Impossible de retirer les refus santé Garmin de $permissions."
+        python3 - "$permissions" "$health_denied" "$health_server" <<'PYEOF' || warn "Impossible de retirer les refus santé de $permissions."
 import json, sys
-path, tools = sys.argv[1], sys.argv[2].split()
+path, tools, server = sys.argv[1], sys.argv[2].split(), sys.argv[3]
 with open(path, encoding="utf-8") as fh:
     data = json.load(fh)
 deny = (data.get("permissions") or {}).get("deny")
 if isinstance(deny, list):
-    drop = {"Mcp(garmin:%s)" % t for t in tools}
+    drop = {"Mcp(%s:%s)" % (server, t) for t in tools}
     kept = [d for d in deny if d not in drop]
     if len(kept) != len(deny):
         data["permissions"]["deny"] = kept
@@ -2235,6 +2550,112 @@ write_windsurf_config() {
     cleanup_stale_mcp_server "$cfg" mcpServers
     merge_json_key "$cfg" mcpServers "$(mcp_server_name)" "$(mcp_server_value)"
     ok "Serveur MCP $(mcp_server_name) présent dans $cfg"
+}
+
+# ---------------------------------------------------------------------------
+# 5c. Montre COROS : relais MCP local (scripts/arc_coros_mcp.py)
+# ---------------------------------------------------------------------------
+# Comme `garmin-mcp stdio` pour Garmin : chaque client d'IA lance un programme local
+# qui parle au MCP officiel COROS avec les jetons du projet. L'athlète ne se connecte
+# qu'une fois (arc_coros_auth.py login), pour toutes les IA et pour la sync ; aucun
+# client ne fait de connexion OAuth. Indépendant de [data].source : avec Intervals.icu
+# (configuration préconisée), il sert à vérifier l'arrivée des séances sur la montre.
+COROS_SERVER="coros"
+
+resolve_coros() {
+    local previous=""
+    if have python3; then
+        previous="$(python3 "$PROJECT_ROOT/scripts/coach_config.py" get \
+            --workspace "$WORKSPACE_ROOT" --section coros --key mcp --default off 2>/dev/null)" || previous="off"
+    fi
+    case "$COROS_ARG" in
+        1) COROS_RELAY=1 ;;
+        0) COROS_RELAY=0 ;;
+        *) [[ "$previous" == "relay" ]] && COROS_RELAY=1 || COROS_RELAY=0 ;;
+    esac
+    # Source COROS (#168) : le relais EST le serveur primaire — impossible sans lui.
+    if [[ "$SOURCE" == "coros" ]]; then
+        [[ "$COROS_ARG" != "0" ]] || die "--no-coros est incompatible avec --source coros (le relais est la source de données)."
+        COROS_RELAY=1
+    fi
+    [[ "$COROS_RELAY" -eq 1 ]] && log "Montre COROS : relais MCP local"
+    return 0
+}
+
+coros_relay_command() { echo "$PROJECT_ROOT/scripts/arc_coros_mcp.py"; }
+
+mcp_server_value_coros() {
+    printf '{"command": "%s", "args": []}' "$(json_escape "$(coros_relay_command)")"
+}
+
+mcp_server_value_coros_opencode() {
+    printf '{"type": "local", "command": ["%s"], "enabled": true}' "$(json_escape "$(coros_relay_command)")"
+}
+
+# Écrit (ou retire, avec --no-coros) l'entrée `coros` dans un fichier de config MCP. Le
+# retrait ne touche qu'une entrée qui pointe vers NOTRE relais (comme remove_json_key) :
+# un serveur COROS ajouté à la main (URL + OAuth du client) n'est jamais effacé.
+coros_mcp_entry() {
+    local file="$1" section="$2" value="$3"
+    if [[ "$COROS_RELAY" -eq 1 ]]; then
+        merge_json_key "$file" "$section" "$COROS_SERVER" "$value"
+        ok "Serveur MCP $COROS_SERVER (relais) présent dans $file"
+    elif [[ "$COROS_ARG" == "0" ]]; then
+        remove_json_key "$file" "$section" "$COROS_SERVER" "$(coros_relay_command)"
+    fi
+}
+
+configure_coros() {
+    [[ "$COROS_RELAY" -eq 1 || "$COROS_ARG" == "0" ]] || return 0
+    log "Montre COROS"
+    if [[ "$DRY_RUN" -eq 0 && -f "$(coros_relay_command)" ]]; then
+        chmod +x "$(coros_relay_command)" "$PROJECT_ROOT/scripts/arc_coros_auth.py" 2>/dev/null || true
+    fi
+    local plain opencode
+    plain="$(mcp_server_value_coros)"
+    opencode="$(mcp_server_value_coros_opencode)"
+    case "$IDE" in all|claude|copilot) coros_mcp_entry "$WORKSPACE_ROOT/.mcp.json" mcpServers "$plain" ;; esac
+    case "$IDE" in all|gemini) coros_mcp_entry "$WORKSPACE_ROOT/.gemini/settings.json" mcpServers "$plain" ;; esac
+    case "$IDE" in all|cursor) coros_mcp_entry "$WORKSPACE_ROOT/.cursor/mcp.json" mcpServers "$plain" ;; esac
+    case "$IDE" in all|windsurf) coros_mcp_entry "$WORKSPACE_ROOT/.windsurf/mcp_config.json" mcpServers "$plain" ;; esac
+    case "$IDE" in all|opencode) coros_mcp_entry "$HOME/.config/opencode/opencode.json" mcp "$opencode" ;; esac
+    case "$IDE" in
+        all|claude)
+            if [[ "$COROS_RELAY" -eq 1 ]]; then
+                approve_claude_project_mcp "$COROS_SERVER"
+            elif ! mcp_server_key_exists "$WORKSPACE_ROOT/.mcp.json" mcpServers "$COROS_SERVER"; then
+                unapprove_claude_project_mcp "$COROS_SERVER"
+            fi ;;
+    esac
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} [coros].mcp = $([[ "$COROS_RELAY" -eq 1 ]] && echo relay || echo off)"
+        return 0
+    fi
+    have python3 || return 0
+    python3 "$PROJECT_ROOT/scripts/coach_config.py" set --workspace "$WORKSPACE_ROOT" --section coros --key mcp \
+        --value "$([[ "$COROS_RELAY" -eq 1 ]] && echo relay || echo off)" >/dev/null \
+        || warn "Impossible d'écrire [coros].mcp — vérifiez config/workspace.user.toml."
+}
+
+# Connexion unique au compte COROS : interactive seulement (navigateur), jamais en
+# --dry-run, --no-auth, sans terminal ni en headless. Déjà connecté : rien n'est demandé.
+connect_coros() {
+    [[ "$COROS_RELAY" -eq 1 ]] || return 0
+    local auth="$PROJECT_ROOT/scripts/arc_coros_auth.py"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} connexion COROS (python3 scripts/arc_coros_auth.py login) si absente"
+        return 0
+    fi
+    if python3 "$auth" status >/dev/null 2>&1; then
+        ok "Compte COROS : connecté ($(python3 "$auth" status 2>/dev/null | sed 's/^COROS : //'))"
+        return 0
+    fi
+    if [[ "$DO_AUTH" -eq 0 || -n "${ARC_HEADLESS:-}" || ! -t 0 ]]; then
+        warn "Compte COROS : non connecté — lancez une fois : python3 $auth login (navigateur ; --device sans navigateur)"
+        return 0
+    fi
+    log "Connexion à votre compte COROS (une seule fois, pour toutes les IA)"
+    python3 "$auth" login || warn "Connexion COROS non terminée — relancez : python3 $auth login"
 }
 
 configure_ide() {
@@ -2342,11 +2763,240 @@ read_crontab() {
     local out status
     out="$(crontab -l 2>&1)" && { printf '%s\n' "$out"; return 0; }
     status=$?
-    if printf '%s' "$out" | grep -qi 'no crontab'; then
+    if grep -qi 'no crontab' <<<"$out"; then
         return 0            # table vide
     fi
     err "Lecture de la crontab impossible : $out"
     return "$status"
+}
+
+# Planification PAR WORKSPACE (#127). Marqueur cron historique : « # ai-running-coach daily-sync » ; un
+# second workspace sous le même utilisateur reçoit « # ai-running-coach daily-sync [<nom>-<somme>] »,
+# label launchd compris. L'appartenance d'une ligne se lit à son ARC_WORKSPACE (les deux formes de
+# marqueur), jamais au seul marqueur : installer le workspace B ne touche pas aux lignes du workspace A.
+CRON_MARKER_BASE="# ai-running-coach daily-sync"
+LAUNCHD_LABEL_BASE="com.ai-running-coach.daily-sync"
+
+# Identifiant lisible et stable de $WORKSPACE_ROOT (nom du dossier + somme de contrôle du chemin).
+workspace_tag() {
+    local base sum
+    base="$(printf '%s' "$(basename "$WORKSPACE_ROOT")" | tr -c 'A-Za-z0-9._-' '_')"
+    sum="$(printf '%s' "$WORKSPACE_ROOT" | cksum | cut -d' ' -f1)"
+    printf '%s-%s' "${base:-ws}" "$sum"
+}
+
+# Chemin physique de $1 (liens symboliques résolus) ; $1 tel quel s'il n'existe pas.
+physical_path() {
+    local resolved
+    if resolved="$(cd "$1" 2>/dev/null && pwd -P)"; then printf '%s' "$resolved"; else printf '%s' "$1"; fi
+}
+
+# Des données d'athlète vivent-elles encore à la RACINE DU MOTEUR ? (profil, objectif actif, ou un journal
+# d'activité / de santé : les fichiers que coach_setup et l'installation fusionnée y écrivent). Sert à
+# distinguer une migration terminée (racine vidée) d'un second membre ajouté à côté d'une installation fusionnée.
+engine_root_has_athlete_data() {
+    local f d
+    for f in "$PROJECT_ROOT/planning/Runner_Profile.md" "$PROJECT_ROOT/planning/active_objective.md"; do
+        [[ -f "$f" ]] && return 0
+    done
+    for d in activities medical; do
+        compgen -G "$PROJECT_ROOT/$d/*.md" >/dev/null && return 0
+    done
+    return 1
+}
+
+# Le dossier déclaré $1 est-il la racine du moteur alors que cette installation vise un workspace séparé ?
+declared_is_engine_root() {
+    workspace_is_separate && [[ -d "$1" && "$(physical_path "$1")" == "$(physical_path "$PROJECT_ROOT")" ]]
+}
+
+# À qui appartient une planification dont l'ARC_WORKSPACE déclaré est $1 ?
+#   own    : sans ARC_WORKSPACE (très ancienne installation, remplacée en bloc comme autrefois) ou même
+#            dossier PHYSIQUE que ce workspace (lien symbolique, graphie différente du chemin) ;
+#   stale  : dossier disparu alors que son parent existe (workspace déplacé ou renommé), ou racine du moteur
+#            alors que cette installation vise un workspace séparé ET que la racine ne contient plus de
+#            données d'athlète (migration terminée) ou que --replace-schedule est passé : remplacée, avec
+#            avertissement, sinon la sync tournerait deux fois ;
+#   absent : dossier disparu ET parent disparu (volume démonté, partage réseau absent) : conservée, avertie ;
+#   other  : un AUTRE workspace existant — dont la racine du moteur tant qu'elle porte des données (membre du
+#            foyer en installation fusionnée) —, jamais touché.
+workspace_claim() {
+    local declared="$1" theirs
+    if [[ -z "$declared" ]]; then printf 'own'; return 0; fi
+    if [[ ! -d "$declared" ]]; then
+        if [[ -d "$(dirname "$declared")" ]]; then printf 'stale'; else printf 'absent'; fi
+        return 0
+    fi
+    theirs="$(physical_path "$declared")"
+    if [[ "$theirs" == "$(physical_path "$WORKSPACE_ROOT")" ]]; then printf 'own'
+    elif declared_is_engine_root "$declared"; then
+        if [[ "$REPLACE_SCHEDULE" -eq 1 ]] || ! engine_root_has_athlete_data; then printf 'stale'; else printf 'other'; fi
+    else printf 'other'; fi
+}
+
+# Lignes de la crontab $1 qui n'appartiennent PAS à ce workspace. $2 : « replace » (défaut, installation :
+# les lignes périmées sont aussi retirées) ou « strict » (lecture seule : seules les lignes de CE workspace).
+crontab_without_workspace() {
+    local mode="${2:-replace}" line declared verdict
+    while IFS= read -r line; do
+        if [[ "$line" != *"$CRON_MARKER_BASE"* ]]; then printf '%s\n' "$line"; continue; fi
+        declared=""
+        if [[ "$line" =~ ARC_WORKSPACE=\"([^\"]*)\" ]]; then declared="${BASH_REMATCH[1]}"; fi
+        verdict="$(workspace_claim "$declared")"
+        if [[ "$verdict" == "other" || "$verdict" == "absent" || ( "$verdict" == "stale" && "$mode" == "strict" ) ]]; then
+            printf '%s\n' "$line"
+        fi
+    done <<< "$1"
+}
+
+# Lignes marquées de la crontab $1 qu'une installation remplace comme PÉRIMÉES (workspace disparu ou racine
+# du moteur) — pour les annoncer à l'utilisateur.
+crontab_stale_lines() {
+    local line declared
+    while IFS= read -r line; do
+        [[ "$line" == *"$CRON_MARKER_BASE"* ]] || continue
+        declared=""
+        if [[ "$line" =~ ARC_WORKSPACE=\"([^\"]*)\" ]]; then declared="${BASH_REMATCH[1]}"; fi
+        [[ "$(workspace_claim "$declared")" == "stale" ]] && printf '%s\n' "$line"
+    done <<< "$1"
+    return 0
+}
+
+# Annonce une planification CONSERVÉE qui mérite l'attention : celle de la racine du moteur (données d'un autre
+# membre du foyer, ou les vôtres pas encore migrées) ou celle d'un workspace momentanément indisponible.
+# $1 : ARC_WORKSPACE déclaré, $2 : la ligne cron ou le plist concerné.
+KEPT_SCHEDULE_ANNOUNCED=""
+warn_kept_schedule() {
+    local declared="$1" what="$2" key
+    # Une seule annonce par workspace et par type (la crontab porte plusieurs lignes par workspace).
+    key="$declared|cron"; [[ "$what" != *.plist ]] || key="$declared|$what"
+    case "$KEPT_SCHEDULE_ANNOUNCED" in *"|$key|"*) return 0 ;; esac
+    KEPT_SCHEDULE_ANNOUNCED="$KEPT_SCHEDULE_ANNOUNCED|$key|"
+    case "$(workspace_claim "$declared")" in
+        absent)
+            warn "Planification CONSERVÉE (workspace « $declared » et son dossier parent introuvables : volume démonté ou partage absent ?) : $what" ;;
+        other)
+            if ! declared_is_engine_root "$declared"; then
+                # Autre workspace existant : conservé (un autre membre du foyer, ou une ancienne copie de vos données).
+                if [[ "$what" == *.plist ]]; then
+                    log "Planification d'un autre workspace CONSERVÉE (« $declared ») : $what"
+                    log "  Si c'est un autre membre du foyer : rien à faire."
+                    log "  Si c'est une ancienne copie de vos données : launchctl bootout \"gui/\$(id -u)/$(basename "$what" .plist)\" && rm \"$what\""
+                else
+                    log "Planification d'un autre workspace CONSERVÉE (« $declared ») : $what"
+                    log "  Si c'est un autre membre du foyer : rien à faire."
+                    log "  Si c'est une ancienne copie de vos données : crontab -e, puis supprimez les lignes contenant ARC_WORKSPACE=\"$declared\""
+                fi
+                return 0
+            fi
+            warn "ATTENTION — planification de la RACINE DU MOTEUR CONSERVÉE (« $declared » contient encore des données d'athlète) : $what"
+            warn "  Si ce sont VOS données, déjà déplacées vers ce workspace : ./install.sh --daily-sync --workspace \"$WORKSPACE_ROOT\" --replace-schedule"
+            warn "  Si c'est un autre membre du foyer : rien à faire, sa synchronisation continue." ;;
+    esac
+    return 0
+}
+
+# Idem pour toutes les lignes marquées de la crontab $1 (les lignes de ce workspace ont déjà été retirées).
+warn_kept_cron_lines() {
+    local line declared
+    while IFS= read -r line; do
+        [[ "$line" == *"$CRON_MARKER_BASE"* ]] || continue
+        declared=""
+        if [[ "$line" =~ ARC_WORKSPACE=\"([^\"]*)\" ]]; then declared="${BASH_REMATCH[1]}"; fi
+        warn_kept_schedule "$declared" "$line"
+    done <<< "$1"
+    return 0
+}
+
+# Sauvegarde le plist $1 à côté des sauvegardes de la crontab (jamais en --dry-run) ; imprime le chemin.
+backup_plist() {
+    local backup
+    backup="$(dirname "$WORKSPACE_STATE_FILE")/launchagent-$(basename "$1" .plist)-$(date +%Y%m%d-%H%M%S).bak"
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        mkdir -p "$(dirname "$backup")"
+        cp "$1" "$backup"
+    fi
+    printf '%s' "$backup"
+}
+
+# Annonce le remplacement du plist périmé $1 (sauvegardé dans $2) et la façon de le restaurer.
+warn_replaced_plist() {
+    local declared
+    declared="$(plist_declared_workspace "$1")"
+    warn "LaunchAgent périmé remplacé ($1 : workspace « $declared » disparu ou migré). Sauvegarde : $2"
+    warn "  Pour le rétablir : ./install.sh --daily-sync --workspace \"$declared\""
+}
+
+# Marqueur à écrire pour ce workspace, d'après les lignes CONSERVÉES ($1) : le marqueur historique tant
+# qu'aucune ligne historique d'un autre workspace n'existe (installation seule : rien ne change), sinon
+# le marqueur suffixé.
+cron_marker_for_workspace() {
+    if grep -qE "${CRON_MARKER_BASE}[[:space:]]*\$" <<<"$1"; then
+        printf '%s [%s]' "$CRON_MARKER_BASE" "$(workspace_tag)"
+    else
+        printf '%s' "$CRON_MARKER_BASE"
+    fi
+}
+
+# ARC_WORKSPACE déclaré par un plist ($1), désérialisé du XML ; vide si le plist n'en porte pas (plist écrit
+# avant que ARC_WORKSPACE n'existe : réputé celui de ce workspace, comme la règle cron).
+plist_declared_workspace() {
+    local raw
+    raw="$(sed -n 's|.*<key>ARC_WORKSPACE</key><string>\([^<]*\)</string>.*|\1|p' "$1" 2>/dev/null | head -n1)"
+    printf '%s' "$raw" | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
+}
+
+# Verdict (own | stale | other, voir workspace_claim) du plist $1.
+plist_claim() {
+    workspace_claim "$(plist_declared_workspace "$1")"
+}
+
+# Le plist launchd est-il STRICTEMENT celui de ce workspace ? (lecture seule : un plist périmé n'en est pas)
+plist_targets_workspace() {
+    [[ "$(plist_claim "$1")" == "own" ]]
+}
+
+# Label launchd de ce workspace : le label historique s'il n'existe pas encore ou s'il est à ce workspace ou
+# périmé (installation seule, migration, déplacement : rien ne se double), sinon un label suffixé — le plist
+# historique d'un autre dossier existant ou indisponible n'est JAMAIS réutilisé ni écrasé.
+launchd_label_for_workspace() {
+    local dir="$HOME/Library/LaunchAgents" own
+    own="$LAUNCHD_LABEL_BASE.$(workspace_tag)"
+    if [[ -f "$dir/$own.plist" ]]; then
+        printf '%s' "$own"
+    elif [[ -f "$dir/$LAUNCHD_LABEL_BASE.plist" ]] \
+        && case "$(plist_claim "$dir/$LAUNCHD_LABEL_BASE.plist")" in other|absent) true ;; *) false ;; esac; then
+        printf '%s' "$own"
+    else
+        printf '%s' "$LAUNCHD_LABEL_BASE"
+    fi
+}
+
+# Retire les LaunchAgents daily-sync PÉRIMÉS ou doublons de ce workspace (autre label que $1) : sans cela
+# la sync tournerait deux fois (migration vers --workspace, workspace déplacé). Ceux d'un autre workspace
+# existant ou indisponible ne sont jamais touchés ; un plist retiré est d'abord sauvegardé.
+retire_stale_plists() {
+    local keep="$1" f verdict backup
+    for f in "$HOME/Library/LaunchAgents/$LAUNCHD_LABEL_BASE"*.plist; do
+        [[ -f "$f" && "$f" != "$keep" ]] || continue
+        verdict="$(plist_claim "$f")"
+        [[ "$verdict" == "own" || "$verdict" == "stale" ]] || continue
+        backup="$(backup_plist "$f")"
+        warn_replaced_plist "$f" "$backup"
+        if [[ "$DRY_RUN" -eq 0 ]]; then
+            launchctl bootout "gui/$(id -u)" "$f" 2>/dev/null || true
+            rm -f "$f"
+        fi
+    done
+}
+
+# Une planification (de n'importe quel workspace) existe-t-elle ? Sert à ne pas déplacer en silence.
+any_scheduler_plist() {
+    local f
+    for f in "$HOME/Library/LaunchAgents/$LAUNCHD_LABEL_BASE"*.plist; do
+        [[ -f "$f" ]] && return 0
+    done
+    return 1
 }
 
 install_daily_sync() {
@@ -2355,15 +3005,16 @@ install_daily_sync() {
     fi
     log "Synchronisation automatique $(data_source) (scripts/daily-sync.sh)"
     local sync="$PROJECT_ROOT/scripts/daily-sync.sh" times t hour minute mode interval
-    local watch="$PROJECT_ROOT/scripts/garmin_watch.py"
+    local watch="$PROJECT_ROOT/scripts/watch.py"
     mode="$(sync_setting mode schedule)"
     interval="$(sync_setting watch_interval_min 15)"
     case "$mode" in
         schedule) ;;
         watch)
             # intervals.icu et Strava ne sont pas surveillés (pas de sonde équivalente) : heures fixes.
-            if [[ "$(data_source)" != "garmin" ]]; then
-                warn "[sync].mode = \"watch\" n'existe que pour [data].source = \"garmin\" — heures fixes ([sync].times)."
+            # COROS (#168) : sonde par le relais du projet (scripts/watch.py, CorosProbe).
+            if [[ "$(data_source)" != "garmin" && "$(data_source)" != "coros" ]]; then
+                warn "[sync].mode = \"watch\" n'existe que pour [data].source = \"garmin\" ou \"coros\" — heures fixes ([sync].times)."
                 mode="schedule"
             elif [[ ! "$interval" =~ ^[0-9]+$ ]] || (( 10#$interval < 1 || 10#$interval > 59 )); then
                 die "[sync].watch_interval_min invalide : « $interval » (entier de 1 à 59 minutes)."
@@ -2373,7 +3024,7 @@ install_daily_sync() {
     times="$(sync_times | tr '\n' ' ')"
     if [[ "$mode" == "watch" ]]; then
         interval="$((10#$interval))"
-        log "Mode surveillance : scripts/garmin_watch.py toutes les $interval min, LLM seulement s'il y a du neuf ([sync].mode)"
+        log "Mode surveillance : scripts/watch.py toutes les $interval min, LLM seulement s'il y a du neuf ([sync].mode)"
         times=""
     else
         log "Heures : $times (config [sync].times)"
@@ -2386,7 +3037,9 @@ install_daily_sync() {
     done
 
     if [[ "$(uname -s)" == "Darwin" ]]; then
-        local plist="$HOME/Library/LaunchAgents/com.ai-running-coach.daily-sync.plist" entries=""
+        local label plist entries=""
+        label="$(launchd_label_for_workspace)"
+        plist="$HOME/Library/LaunchAgents/$label.plist"
         for t in $times; do
             hour="$((10#${t%%:*}))"; minute="$((10#${t##*:}))"
             entries+="    <dict><key>Hour</key><integer>$hour</integer><key>Minute</key><integer>$minute</integer></dict>
@@ -2404,12 +3057,20 @@ install_daily_sync() {
   <array>
 $entries  </array>"
         fi
+        if [[ -f "$plist" && "$(plist_claim "$plist")" == "stale" ]]; then
+            warn_replaced_plist "$plist" "$(backup_plist "$plist")"   # réécrit ci-dessous pour ce workspace
+        fi
+        local other_plist
+        for other_plist in "$HOME/Library/LaunchAgents/$LAUNCHD_LABEL_BASE"*.plist; do
+            [[ -f "$other_plist" && "$other_plist" != "$plist" ]] || continue
+            warn_kept_schedule "$(plist_declared_workspace "$other_plist")" "$other_plist"
+        done
         write_file "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.ai-running-coach.daily-sync</string>
+  <key>Label</key><string>$label</string>
 $program
   <key>WorkingDirectory</key><string>$x_ws</string>
   <key>EnvironmentVariables</key><dict><key>ARC_WORKSPACE</key><string>$x_ws</string></dict>
@@ -2420,11 +3081,12 @@ $schedule
 </plist>
 EOF
         [[ "$DRY_RUN" -eq 1 ]] || mkdir -p "$WORKSPACE_ROOT/logs"
+        retire_stale_plists "$plist"
         run launchctl bootout "gui/$(id -u)" "$plist" 2>/dev/null || true
         # launchctl bootstrap exige une session graphique : sur un Mac « coach »
         # accessible seulement en SSH il échoue, sans que ce soit fatal.
         if run launchctl bootstrap "gui/$(id -u)" "$plist"; then
-            ok "LaunchAgent com.ai-running-coach.daily-sync installé ($plist)"
+            ok "LaunchAgent $label installé ($plist)"
         else
             warn "launchctl bootstrap a échoué (session graphique absente ?)."
             warn "Le plist est écrit ($plist) : il sera chargé à la prochaine ouverture de session,"
@@ -2432,8 +3094,25 @@ EOF
             warn "  launchctl bootstrap gui/$(id -u) \"$plist\""
         fi
     else
-        # crontab : on remplace les lignes marquées, on conserve le reste.
-        local marker="# ai-running-coach daily-sync" lines="" current backup
+        # crontab : on remplace les lignes marquées DE CE WORKSPACE, on conserve le reste (autres workspaces compris).
+        local marker lines="" current kept backup line
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            current="$(read_crontab 2>/dev/null || true)"
+        else
+            current="$(read_crontab)" \
+                || die "Crontab non modifiée. Corrigez l'accès à cron puis relancez."
+        fi
+        kept="$(crontab_without_workspace "$current")"
+        marker="$(cron_marker_for_workspace "$kept")"
+        local old_ws
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            old_ws=""
+            if [[ "$line" =~ ARC_WORKSPACE=\"([^\"]*)\" ]]; then old_ws="${BASH_REMATCH[1]}"; fi
+            warn "Ligne cron périmée retirée (workspace « $old_ws » disparu ou migré ; la crontab d'origine est sauvegardée) : $line"
+            warn "  Pour la rétablir : ./install.sh --daily-sync --workspace \"$old_ws\""
+        done < <(crontab_stale_lines "$current")
+        warn_kept_cron_lines "$kept"
         for t in $times; do
             hour="$((10#${t%%:*}))"; minute="$((10#${t##*:}))"
             # Le chemin du workspace peut contenir des espaces : il doit être cité.
@@ -2448,8 +3127,6 @@ EOF
             printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} crontab :"
             printf '%s' "$lines"
         else
-            current="$(read_crontab)" \
-                || die "Crontab non modifiée. Corrigez l'accès à cron puis relancez."
             # Sauvegarde avant toute écriture : la crontab n'est pas versionnée.
             if [[ -n "$current" ]]; then
                 backup="$(dirname "$WORKSPACE_STATE_FILE")/crontab-$(date +%Y%m%d-%H%M%S).bak"
@@ -2457,7 +3134,7 @@ EOF
                 printf '%s\n' "$current" > "$backup"
                 ok "Crontab sauvegardée : $backup"
             fi
-            printf '%s\n%s' "$(printf '%s\n' "$current" | grep -vF "$marker" || true)" "$lines" \
+            printf '%s\n%s' "$kept" "$lines" \
                 | grep -v '^[[:space:]]*$' | crontab -
             ok "crontab mise à jour :"
             printf '%s' "$lines"
@@ -2563,13 +3240,92 @@ EOF
     fi
 }
 
+# Une installation antérieure existe-t-elle ? Options mémorisées, planificateur de la sync (cron ou
+# launchd) ou exécuteur de sync déjà choisi. Sert à ne JAMAIS déplacer en silence la synchronisation
+# d'un utilisateur existant (même sur l'exécuteur par défaut « claude »).
+prior_install_state() {
+    [[ -e "$(dirname "$WORKSPACE_STATE_FILE")/install-args" ]] && return 0
+    any_scheduler_plist && return 0
+    if have crontab && grep -q "daily-sync.sh" <<<"$(crontab -l 2>/dev/null)"; then return 0; fi
+    user_toml_value sync runner >/dev/null 2>&1 && return 0
+    return 1
+}
+
+# Abonnement ChatGPT / Copilot (#266) : chat + sync via OpenCode, sans clé, magasin d'authentification dédié.
+persist_llm_subscription() {
+    local chat_model sync_model plan
+    case "$LLM_PROVIDER" in
+        chatgpt) chat_model="${LLM_MODEL_ARG:-$LLM_CHATGPT_CHAT_MODEL}"; sync_model="$LLM_CHATGPT_SYNC_MODEL"; plan="ChatGPT Plus ou Pro" ;;
+        copilot) chat_model="${LLM_MODEL_ARG:-$LLM_COPILOT_CHAT_MODEL}"; sync_model="$LLM_COPILOT_SYNC_MODEL"; plan="GitHub Copilot" ;;
+    esac
+    local prefix="openai"
+    [[ "$LLM_PROVIDER" != "copilot" ]] || prefix="github-copilot"
+    [[ "$chat_model" == "$prefix"/* ]] || chat_model="$prefix/$chat_model"
+    log "Chat et synchronisation sur votre abonnement $plan (aucune clé API ; magasin d'authentification : $LLM_OPENCODE_DATA_DIR)"
+    llm_set chat backend "opencode"
+    llm_set chat model "$chat_model"
+    llm_set chat base_url ""
+    llm_set chat api_key_env ""
+    llm_set chat opencode_data_dir "$LLM_OPENCODE_DATA_DIR"
+    # Synchronisation : sur l'abonnement SEULEMENT si l'athlète le demande (--sync-subscription) ou si
+    # rien n'était configuré (installation neuve). Aucune déclaration officielle n'autorise un usage
+    # planifié sans surveillance d'un forfait grand public : on ne bascule pas un exécuteur existant
+    # (facturation, abonnement Claude…) en silence.
+    local sync_on_plan=0
+    if [[ "$SYNC_SUBSCRIPTION" -eq 1 ]] || { [[ "$SYNC_SUBSCRIPTION" -eq 0 ]] && ! prior_install_state; }; then
+        sync_on_plan=1
+    fi
+    if [[ "$sync_on_plan" -eq 1 ]]; then
+        llm_set sync runner "opencode"
+        llm_set sync model "$sync_model"
+        llm_set sync base_url ""
+        llm_set sync api_key_env ""
+        llm_set sync opencode_data_dir "$LLM_OPENCODE_DATA_DIR"
+    else
+        log "Synchronisation automatique inchangée (exécuteur actuel : $(effective_value sync runner)). Pour la mettre aussi sur votre abonnement : ./install.sh --llm $LLM_PROVIDER --sync-subscription (elle consommera les limites de votre forfait ; aucune déclaration officielle n'autorise l'usage planifié sans surveillance, voir docs/choisir-son-ia.md)."
+    fi
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} $LLM_OPENCODE_DATA_DIR (mode 700, magasin d'authentification OpenCode)"
+    else
+        ( umask 077; mkdir -p "$LLM_OPENCODE_DATA_DIR" ) && chmod 700 "$LLM_OPENCODE_DATA_DIR" 2>/dev/null \
+            || warn "Impossible de créer $LLM_OPENCODE_DATA_DIR (mode 700)."
+    fi
+    if have opencode; then
+        ok "opencode : présent ($(opencode --version 2>/dev/null | head -1))"
+    else
+        warn "opencode absent — requis par le runner de sync et le chat sur $plan :"
+        warn "  curl -fsSL https://opencode.ai/v2/install | bash   (ou : npm i -g opencode-ai ; brew install anomalyco/tap/opencode)"
+    fi
+    if [[ -n "${OPENCODE_DISABLE_DEFAULT_PLUGINS:-}" ]]; then
+        warn "OPENCODE_DISABLE_DEFAULT_PLUGINS est défini dans cet environnement : OpenCode n'y charge pas la connexion $plan — retirez-le."
+    fi
+    if [[ "$LLM_PROVIDER" == "chatgpt" ]]; then
+        warn "Forfaits acceptés : ChatGPT Plus ou Pro (l'offre Free est refusée par OpenAI avec « usage_not_included »). Les limites de votre forfait s'appliquent ; la sync automatique les consomme aussi."
+    else
+        warn "Forfaits acceptés : Copilot Pro, Pro+, Business, Enterprise (Copilot Free n'est pas pris en charge). Les crédits de votre forfait s'appliquent ; la sync automatique les consomme aussi."
+    fi
+    if ! have python3 || ! python3 "$PROJECT_ROOT/scripts/arc_llm.py" auth-status "$LLM_PROVIDER" --data-dir "$LLM_OPENCODE_DATA_DIR" >/dev/null 2>&1; then
+        warn "Pas encore connecté : lancez « python3 $(printf '%q' "$PROJECT_ROOT/scripts/arc_llm.py") login $LLM_PROVIDER --data-dir $(printf '%q' "$LLM_OPENCODE_DATA_DIR") » une fois (ou relancez avec --connect). Ni la sync ni le chat ne lancent de connexion toute seuls."
+    fi
+}
+
 persist_llm() {
     [[ -n "$LLM_PROVIDER" ]] || return 0
+    note_free_trial_leftover
+    case "$LLM_PROVIDER" in
+        chatgpt|copilot) persist_llm_subscription; return 0 ;;
+    esac
     local chat_backend chat_model sync_runner sync_model key_var base_url="$LLM_BASE_URL_ARG"
     case "$LLM_PROVIDER" in
         openrouter)
             chat_backend="opencode"; sync_runner="opencode"
             chat_model="${LLM_MODEL_ARG:-$LLM_OPENROUTER_MODEL}"
+            [[ "$chat_model" == openrouter/* ]] || chat_model="openrouter/$chat_model"
+            sync_model="$chat_model"; key_var="OPENROUTER_API_KEY" ;;
+        openrouter-free)
+            # Même clé, même connexion, même backend qu'openrouter ; seul le modèle (« :free ») change (#267).
+            chat_backend="opencode"; sync_runner="opencode"
+            chat_model="${LLM_MODEL_ARG:-$LLM_OPENROUTER_FREE_MODEL}"
             [[ "$chat_model" == openrouter/* ]] || chat_model="openrouter/$chat_model"
             sync_model="$chat_model"; key_var="OPENROUTER_API_KEY" ;;
         openai)
@@ -2583,6 +3339,10 @@ persist_llm() {
             sync_model="$LLM_ANTHROPIC_SYNC_MODEL"; key_var="ANTHROPIC_API_KEY" ;;
     esac
     log "Chat et synchronisation sur $LLM_PROVIDER (clé : $key_var dans $LLM_ENV_FILE)"
+    # Quitter un abonnement : le magasin dédié n'a plus lieu d'être (écrit « ancien → nouveau »).
+    # Seulement s'il était posé : un --llm ordinaire n'ajoute jamais cette clé.
+    [[ -z "$(effective_value chat opencode_data_dir)" ]] || llm_set chat opencode_data_dir ""
+    [[ -z "$(effective_value sync opencode_data_dir)" ]] || llm_set sync opencode_data_dir ""
     llm_set chat backend "$chat_backend"
     llm_set chat model "$chat_model"
     llm_set chat base_url "$base_url"
@@ -2618,6 +3378,127 @@ persist_llm() {
     if [[ "$LLM_PROVIDER" == "openrouter" ]]; then
         warn "Santé : limitez les fournisseurs OpenRouter à ceux qui ne conservent ni n'entraînent sur vos données (docs/mobile.md)."
     fi
+    if [[ "$LLM_PROVIDER" == "openrouter-free" ]]; then
+        persist_llm_free_trial
+    fi
+}
+
+# Essai gratuit (#267) : dit le coût, les limites et la confidentialité, et propose la sync en mode
+# « watch » (sans jamais écraser un [sync].mode déjà posé par l'athlète dans workspace.user.toml).
+persist_llm_free_trial() {
+    log "Essai gratuit OpenRouter : modèle $(effective_value chat model) — 0 € (aucun budget en euros)."
+    warn "Quota : 50 requêtes par jour sans achat de crédits (1 000 après 10 \$ achetés au total), 20 par minute. Un /log en consomme 17 à 48, un /week 6 à 12, un bilan 4 à 9 (mesuré) : environ un /log et quelques questions par jour sans achat."
+    warn "CONFIDENTIALITÉ : selon les pages de modèles d'OpenRouter (à vérifier), les modèles gratuits peuvent conserver vos prompts, et NVIDIA déclare s'entraîner dessus. N'y mettez pas de données de santé sensibles ; réglages : https://openrouter.ai/settings/privacy. Alternatives payantes : DeepSeek (≈ 0,80 €/mois, --llm openrouter) ou « 10 \$ une fois » (1 000 requêtes gratuites par jour)."
+    warn "Si vous refusez les fournisseurs qui s'entraînent sur vos données, le modèle par défaut (NVIDIA) devient inutilisable (erreur 404) ; certains modèles gratuits (Gemma 4 sur le compte utilisé pour nos essais) répondent aussi 404 avec ZDR : voir docs/choisir-son-ia.md#essai-gratuit."
+    if user_toml_value sync mode >/dev/null 2>&1; then
+        log "[sync].mode déjà posé dans workspace.user.toml : inchangé ($(effective_value sync mode))."
+    elif [[ "$(data_source)" != "garmin" ]]; then
+        log "Sync : le mode « watch » n'existe que pour [data].source = \"garmin\" — heures fixes conservées ([sync].times), donc quelques requêtes gratuites par passage."
+    elif ! have python3 && [[ "$DRY_RUN" -eq 0 ]]; then
+        warn "python3 absent : [sync].mode n'a pas pu être écrit (ajoutez mode = \"watch\" dans config/workspace.user.toml pour ménager le quota)."
+    else
+        log "Sync en mode « watch » proposé par défaut avec l'essai gratuit (LLM seulement s'il y a du neuf, pour ménager le quota) : [sync].mode = \"watch\". Pour revenir : mettez mode = \"schedule\" dans config/workspace.user.toml."
+        llm_set sync mode "watch"
+        # daily-sync.sh ne lit pas [sync].mode : c'est le planificateur (cron/launchd) qui change. S'il est déjà
+        # installé, on le réinstalle (install_daily_sync est idempotent : lignes marquées remplacées, sauvegarde
+        # de la crontab) ; sinon la prochaine installation du planificateur en tiendra compte.
+        if [[ "$DAILY_SYNC" -eq 1 && "$DRY_RUN" -eq 1 ]]; then
+            log "Aperçu : [sync].mode n'est écrit que par le vrai lancement, qui installera alors le planificateur en mode watch (le détail ci-dessous montre les heures fixes)."
+        elif [[ "$DAILY_SYNC" -eq 0 && "$EXPLICIT_DAILY_SYNC" -eq 1 ]]; then
+            log "--no-daily-sync : planificateur non touché ; [sync].mode = \"watch\" s'appliquera à sa prochaine installation (./install.sh --daily-sync)."
+        elif [[ "$DAILY_SYNC" -eq 0 ]]; then
+            if scheduler_installed; then
+                if [[ "$DRY_RUN" -eq 1 ]]; then
+                    log "Planificateur de la sync déjà installé : il serait réinstallé pour appliquer le mode watch."
+                else
+                    log "Planificateur de la sync déjà installé : réinstallation pour appliquer le mode watch."
+                    DAILY_SYNC=1
+                fi
+            else
+                log "Aucun planificateur de sync installé : le mode watch s'appliquera avec ./install.sh --daily-sync."
+            fi
+        fi
+    fi
+}
+
+# Le planificateur de la sync (launchd sous macOS, crontab ailleurs) est-il déjà installé ? Lecture seule.
+scheduler_installed() {
+    # Propre à ce workspace (#127) : la planification d'un autre membre ne compte pas.
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        local f
+        for f in "$HOME/Library/LaunchAgents/$LAUNCHD_LABEL_BASE"*.plist; do
+            [[ -f "$f" ]] && plist_targets_workspace "$f" && return 0
+        done
+        return 1
+    else
+        local current kept before after
+        current="$(crontab -l 2>/dev/null || true)"
+        kept="$(crontab_without_workspace "$current" strict)"
+        before="$(printf '%s\n' "$current" | grep -cF "$CRON_MARKER_BASE" || true)"
+        after="$(printf '%s\n' "$kept" | grep -cF "$CRON_MARKER_BASE" || true)"
+        [[ "$before" != "$after" ]]
+    fi
+}
+
+# Changement de fournisseur après l'essai gratuit : [sync].mode posé par lui reste en place (jamais réécrit).
+note_free_trial_leftover() {
+    [[ "$LLM_PROVIDER" != "openrouter-free" ]] || return 0
+    case "$(effective_value sync model)" in *:free) ;; *) return 0 ;; esac
+    if [[ "$(effective_value sync mode)" == "watch" ]] && user_toml_value sync mode >/dev/null 2>&1; then
+        log "[sync].mode reste « watch » (posé par l'essai gratuit) ; mettez mode = \"schedule\" dans config/workspace.user.toml pour revenir aux heures fixes."
+    fi
+}
+
+# --connect avec un abonnement (#266) : « arc_llm.py login chatgpt|copilot » dans le magasin du coach.
+# Jamais en --dry-run ni sans terminal (le code d'appareil suppose l'athlète présent).
+connect_llm_subscription() {
+    local cmd
+    cmd="python3 $(printf '%q' "$PROJECT_ROOT/scripts/arc_llm.py") login $LLM_PROVIDER --data-dir $(printf '%q' "$LLM_OPENCODE_DATA_DIR")"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} $cmd (adresse et code d'appareil à valider dans votre navigateur ; jeton gardé par OpenCode dans le magasin du coach)"
+        return 0
+    fi
+    if [[ ! -t 0 || ! -t 1 ]]; then
+        warn "--connect demande un terminal interactif : lancez ensuite « $cmd »."
+        return 0
+    fi
+    have python3 || { warn "python3 absent : impossible de lancer la connexion."; return 0; }
+    log "Connexion à votre compte ($LLM_PROVIDER)"
+    python3 "$PROJECT_ROOT/scripts/arc_llm.py" login "$LLM_PROVIDER" --data-dir "$LLM_OPENCODE_DATA_DIR" \
+        || warn "Connexion non terminée : relancez « $cmd »."
+}
+
+# --connect : connexion OpenRouter en un clic (arc_llm.py), en TOUT DERNIER (navigateur et saisie
+# du code supposent l'athlète présent ; le reste de l'installation ne l'attend pas). Jamais en
+# --dry-run, jamais sans terminal. Le service du chat lit llm.env au démarrage : redémarré après succès.
+connect_llm() {
+    [[ "$LLM_CONNECT" -eq 1 ]] || return 0
+    if [[ "$LLM_PROVIDER" == "chatgpt" || "$LLM_PROVIDER" == "copilot" ]]; then
+        connect_llm_subscription
+        return 0
+    fi
+    local script="$PROJECT_ROOT/scripts/arc_llm.py" port
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} python3 $(printf '%q' "$script") connect openrouter (ouvre le navigateur ; clé écrite dans $LLM_ENV_FILE)"
+        return 0
+    fi
+    if [[ ! -t 0 || ! -t 1 ]]; then
+        warn "--connect demande un terminal interactif : lancez ensuite « python3 $(printf '%q' "$script") connect openrouter » (ajoutez --headless sur une machine sans navigateur)."
+        return 0
+    fi
+    have python3 || { warn "python3 absent : impossible de lancer la connexion OpenRouter."; return 0; }
+    log "Connexion à OpenRouter (navigateur)"
+    if ARC_LLM_ENV="$LLM_ENV_FILE" python3 "$script" connect openrouter; then
+        port="$(effective_value chat port)"
+        if [[ "$DO_CHAT" -eq 1 ]] || { [[ "$(effective_value chat enabled)" == "true" ]] && have curl \
+            && curl -fsS --max-time 3 "http://127.0.0.1:${port:-8766}/api/chat/healthz" >/dev/null 2>&1; }; then
+            log "Redémarrage du chat pour qu'il lise la nouvelle clé"
+            ARC_WORKSPACE="$WORKSPACE_ROOT" "$PROJECT_ROOT/scripts/coach-chat.sh" restart \
+                || warn "Redémarrage du chat impossible : relancez scripts/coach-chat.sh restart."
+        fi
+    else
+        warn "Connexion OpenRouter non terminée : relancez « python3 $(printf '%q' "$script") connect openrouter » ou collez la clé dans $(printf '%q' "$LLM_ENV_FILE")."
+    fi
 }
 
 persist_budgets() {
@@ -2640,7 +3521,7 @@ install_chat() {
             || warn "Impossible d'écrire [chat].enabled — vérifiez config/workspace.user.toml."
     fi
     if [[ -z "$LLM_PROVIDER" ]]; then
-        log "Modèle et clé du chat : voir [chat] (ou relancez avec --llm openrouter|anthropic|openai)."
+        log "Modèle et clé du chat : voir [chat] (ou relancez avec --llm openrouter|openrouter-free|anthropic|openai|chatgpt|copilot)."
     fi
     if [[ "$DRY_RUN" -eq 1 ]]; then
         ARC_WORKSPACE="$WORKSPACE_ROOT" ARC_DRY_RUN=1 "$PROJECT_ROOT/scripts/coach-chat.sh" install --dry-run
@@ -2693,7 +3574,7 @@ add_telegram_chat_id() {
         [[ -n "$id" ]] || continue
         args+=(--list "$id")
     done <<< "$current"
-    if printf '%s\n' "$current" | grep -qxF -- "$TELEGRAM_CHAT_ID"; then
+    if grep -qxF -- "$TELEGRAM_CHAT_ID" <<<"$current"; then
         ok "Chat $TELEGRAM_CHAT_ID déjà autorisé"
         return 0
     fi
@@ -2778,7 +3659,7 @@ traefik_loopback_only() {
     local ports
     ports="$(docker port "$1" 2>/dev/null || true)"
     [[ -n "$ports" ]] || return 1
-    ! printf '%s\n' "$ports" | grep -v -E -- '-> (127\.[0-9.]+|\[::1\]):[0-9]+$' | grep -q .
+    [[ -z "$(grep -v -E -- '-> (127\.[0-9.]+|\[::1\]):[0-9]+$' <<<"$ports")" ]]
 }
 
 # Fuseau horaire de l'hôte (il fixe « aujourd'hui » dans le conteneur).
@@ -3075,6 +3956,15 @@ verify() {
         else
             warn "Identifiants Intervals.icu : absents — lancez $(intervals_auth_cmd)"
         fi
+    elif [[ "$SOURCE" == "coros" ]]; then
+        # Relais et connexion : vérifiés par connect_coros ; ici, le lecteur de FIT seulement.
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            printf '%s\n' "${C_YELLOW}[dry-run]${C_RESET} lecteur de FIT vérifié après installation ($COROS_FIT_READER_DIR)"
+        elif [[ -x "$COROS_FIT_READER_DIR/bin/python3" ]] && "$COROS_FIT_READER_DIR/bin/python3" -c 'import fitparse' 2>/dev/null; then
+            ok "Lecteur de FIT : présent ($COROS_FIT_READER_DIR)"
+        else
+            warn "Lecteur de FIT absent ($COROS_FIT_READER_DIR) — FIT COROS non lus (KPI fins indisponibles) ; relancez ./install.sh --source coros"
+        fi
     else
         for cmd in uv garmin-mcp; do
             if have "$cmd"; then
@@ -3095,7 +3985,7 @@ verify() {
         if [[ -f "$GARMIN_TOKENS_DIR/garmin_tokens.json" ]]; then
             ok "Tokens Garmin : présents ($GARMIN_TOKENS_DIR)"
         else
-            warn "Tokens Garmin : absents — lancez 'uv run garmin-mcp-auth'"
+            warn "Tokens Garmin : absents — lancez '$(garmin_auth_cmd)'"
         fi
     fi
     if [[ "$fail" -eq 0 ]]; then
@@ -3146,6 +4036,7 @@ print_config_recap() {
     case "$SOURCE" in
         intervals) auth_label="Auth Intervals.icu" ;;
         strava) auth_label="Auth Strava" ;;
+        coros) auth_label="Auth COROS" ;;
         *) auth_label="Auth Garmin" ;;
     esac
     recap_line "$auth_label" \
@@ -3156,7 +4047,15 @@ print_config_recap() {
         "$([[ "$DAILY_SYNC" -eq 1 ]] && echo "oui" || echo "non")" "$(_config_origin "$EXPLICIT_DAILY_SYNC")"
     recap_line "Remote Control" \
         "$([[ "$REMOTE_CONTROL" -eq 1 ]] && echo "oui" || echo "non")" "$(_config_origin "$EXPLICIT_REMOTE_CONTROL")"
-    [[ -z "$LLM_PROVIDER" ]] || recap_line "Chat + sync sur API" "$LLM_PROVIDER" "explicite"
+    if [[ "$LLM_PROVIDER" == "chatgpt" || "$LLM_PROVIDER" == "copilot" ]]; then
+        if [[ "$(effective_value sync opencode_data_dir)" == "$LLM_OPENCODE_DATA_DIR" ]]; then
+            recap_line "Chat + sync (abonnement)" "$LLM_PROVIDER" "explicite"
+        else
+            recap_line "Chat (abonnement)" "$LLM_PROVIDER" "explicite ; sync inchangée"
+        fi
+    elif [[ -n "$LLM_PROVIDER" ]]; then
+        recap_line "Chat + sync sur API" "$LLM_PROVIDER" "explicite"
+    fi
     [[ "$DO_CHAT" -eq 0 ]] || recap_line "Service du chat" "oui" "explicite"
     [[ "$DO_TELEGRAM" -eq 0 ]] || recap_line "Bot Telegram" "oui" "explicite"
     # Opt-in strict : aucune ligne tant que la santé n'est pas lue chez Open Wearables (#220).
@@ -3167,6 +4066,11 @@ print_config_recap() {
         || recap_line "Tableau de bord Docker" "$DASH_DOCKER${DASH_HOST:+ ($DASH_HOST)}" \
             "$([[ "$EXPLICIT_DASH" -eq 1 ]] && echo "explicite" || echo "config")"
     recap_line "Workspace" "$WORKSPACE_ROOT" "$([[ -n "$WORKSPACE_ARG" ]] && echo "explicite" || echo "défaut")"
+    # Aucune ligne tant que les identifiants sont ceux par défaut (#127).
+    [[ "$GARMIN_TOKENS_DIR" == "$GARMIN_TOKENS_DEFAULT" ]] \
+        || recap_line "Jetons Garmin" "$GARMIN_TOKENS_DIR" "$([[ -n "$GARMIN_TOKENS_ARG" ]] && echo "explicite" || echo "config")"
+    [[ "$INTERVALS_ENV_DIR" == "$INTERVALS_ENV_DEFAULT" ]] \
+        || recap_line "Identifiants intervals.icu" "$INTERVALS_ENV_DIR" "$([[ -n "$INTERVALS_DIR_ARG" ]] && echo "explicite" || echo "config")"
     recap_line "Dry-run" \
         "$([[ "$DRY_RUN" -eq 1 ]] && echo "oui" || echo "non")" "$([[ "$DRY_RUN" -eq 1 ]] && echo "explicite" || echo "défaut")"
     echo
@@ -3182,9 +4086,11 @@ main() {
     workspace_is_separate && log "Workspace : $WORKSPACE_ROOT (--workspace)"
     resolve_agents
     resolve_source
+    resolve_credential_dirs
     resolve_cycle_tracking
     resolve_nutrition_sync
     resolve_health_source
+    resolve_coros
     resolve_dashboard_docker
     print_config_recap
     [[ "$DRY_RUN" -eq 1 ]] && warn "Mode dry-run : aucune modification ne sera effectuée."
@@ -3199,6 +4105,9 @@ main() {
         install_strava_mcp
     elif [[ "$SOURCE" == "intervals" ]]; then
         install_intervals_mcp
+    elif [[ "$SOURCE" == "coros" ]]; then
+        # Relais stdlib (configure_coros) : seul le lecteur de FIT est à installer.
+        install_coros_fit_reader
     else
         install_garmin_mcp
     fi
@@ -3209,10 +4118,12 @@ main() {
     configure_leanproxy
     prepare_workspace
     configure_ide
+    configure_coros
     create_workspace_dirs
     create_workspace_config
     persist_agents
     persist_source
+    persist_credential_dirs
     persist_cycle_tracking
     persist_nutrition_sync
     persist_health_source
@@ -3231,12 +4142,14 @@ main() {
     install_dashboard_docker
     verify
     verify_openwearables
+    connect_coros
     persist_install_args
+    connect_llm
 }
 
 # Mémorise les options de configuration de cette installation, une par ligne, pour que
 # scripts/update-coach.sh (/update-coach) relance install.sh à l'identique après un git pull.
-# --no-auth/--auth/--dry-run ne décrivent pas la configuration : jamais mémorisés. Une relance
+# --no-auth/--auth/--dry-run/--connect/--replace-schedule (action ponctuelle interactive) ne décrivent pas la configuration : jamais mémorisés. Une relance
 # sans autre option (« ./install.sh --no-auth ») garde les options déjà mémorisées — sinon elle
 # effacerait, par exemple, le --daily-sync que la mise à jour doit rejouer. Écrit seulement après
 # une installation complète, jamais en dry-run. Aucun secret : install.sh ne reçoit que des chemins.
@@ -3252,10 +4165,10 @@ persist_install_args() {
         # Valeur de chemin relative : résolue contre le dossier d'où install.sh a été lancé,
         # sinon la relance (depuis la racine du moteur) viserait un autre dossier.
         case "$prev" in
-            --workspace|--ow-key-file) [[ "$arg" == /* ]] || arg="$INSTALL_CWD/${arg#./}" ;;
+            --workspace|--ow-key-file|--garmin-tokens|--intervals-dir) [[ "$arg" == /* || "$arg" == "~"* ]] || arg="$INSTALL_CWD/${arg#./}" ;;
         esac
         case "$arg" in
-            --no-auth|--auth|--dry-run) ;;
+            --no-auth|--auth|--dry-run|--connect|--replace-schedule) ;;
             *) kept+=("$arg") ;;
         esac
         prev="$arg"

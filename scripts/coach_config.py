@@ -11,7 +11,9 @@ Ce module ne dépend que de la bibliothèque standard (voir CONTRIBUTING.md).
 
 Sous-commandes :
     merge-json          insère une clé dans un fichier JSON, en préservant le reste
+    render-settings     écrit un fichier de réglages dédié depuis un modèle {{VARIABLE}} (session Telegram)
     set-claude-hook     pose UN hook Claude Code d'un événement, en remplaçant ses versions antérieures
+    set-claude-permissions  pose les règles allow/ask de Claude Code interactif (lectures, web, données ; écritures selon [permissions])
     approve-claude-mcp  pré-approuve un serveur MCP de projet dans ~/.claude.json
     get                 lit une clé TOML (user.toml > workspace.toml > défaut)
     set                 écrit une clé dans workspace.user.toml sans toucher au reste
@@ -28,10 +30,54 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 
 class ConfigError(RuntimeError):
     """Erreur attendue : message lisible, pas de trace."""
+
+
+class WorkspaceLockError(SystemExit):
+    """Workspace étranger refusé sous `ARC_LOCK_WORKSPACE=1` : sortie non nulle, message français."""
+
+
+def locked_workspace() -> Optional[Path]:
+    """Workspace imposé par `ARC_LOCK_WORKSPACE=1` (valeur de `ARC_WORKSPACE`), None sans verrou.
+    Échoue fermé : verrou posé mais `ARC_WORKSPACE` vide = refus, jamais un repli sur un autre workspace."""
+    if os.environ.get("ARC_LOCK_WORKSPACE") != "1":
+        return None
+    locked = os.environ.get("ARC_WORKSPACE", "").strip()
+    if not locked:
+        raise WorkspaceLockError(
+            "ERREUR : ARC_LOCK_WORKSPACE=1 sans ARC_WORKSPACE — exécution refusée (verrou sans workspace)."
+        )
+    return Path(locked).expanduser().resolve()
+
+
+def _same_folder(a: Path, b: Path) -> bool:
+    """Même dossier ? `samefile` quand les deux existent (APFS : insensible à la casse et à la
+    normalisation Unicode, l'application Mac écrit des chemins NFD) ; sinon comparaison des chemins résolus."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
+
+
+def enforce_workspace_lock(workspace) -> Path:
+    """Chemin résolu de `workspace`, refusé s'il diffère de `ARC_WORKSPACE` sous `ARC_LOCK_WORKSPACE=1` (#127).
+
+    `daily-sync.sh` pose ce verrou pour le runner LLM, qui peut lancer `python3 scripts/*` : sans lui,
+    un `--workspace <autre>` ferait lire ou écrire le dossier d'un autre membre du foyer. Sans verrou
+    (cas normal), ne fait que résoudre le chemin. NB : les options qui désignent directement un fichier
+    ou un dossier (`--db`, `--dir`, `--output-dir`, `--input`…) ne sont pas couvertes."""
+    chosen = Path(workspace).expanduser().resolve()
+    locked = locked_workspace()
+    if locked is not None and not _same_folder(chosen, locked):
+        raise WorkspaceLockError(
+            f"ERREUR : workspace refusé ({chosen}) — cette exécution est verrouillée sur "
+            f"{locked} (ARC_LOCK_WORKSPACE=1). Retirez --workspace ou utilisez celui de la synchronisation."
+        )
+    return chosen
 
 
 def read_json(path: Path) -> dict:
@@ -259,7 +305,7 @@ def config_paths(workspace: Path) -> tuple:
 
 
 def cmd_get(args) -> int:
-    user, shared = config_paths(Path(args.workspace))
+    user, shared = config_paths(enforce_workspace_lock(args.workspace))
     for path in (user, shared):
         section = read_toml(path).get(args.section, {})
         if args.key in section:
@@ -279,7 +325,7 @@ def _render(value) -> str:
 
 
 def cmd_set(args) -> int:
-    user, _ = config_paths(Path(args.workspace))
+    user, _ = config_paths(enforce_workspace_lock(args.workspace))
     if args.list is not None:
         value = args.list
     elif args.type == "bool":
@@ -366,6 +412,156 @@ def cmd_set_claude_hook(args) -> int:
     hooks[args.event] = kept
     write_json(path, data)
     print(f"hook posé: hooks.{args.event} dans {path}")
+    return 0
+
+
+# --- Permissions de Claude Code interactif (.claude/settings.json du workspace) -------------------
+# Sans ces règles, Claude Code demande une approbation pour CHAQUE outil MCP et chaque URL. On
+# pré-autorise les lectures, le web et les dossiers de données ; les écritures distantes restent
+# soumises à approbation (défaut) ou sont autorisées via [permissions].remote_writes = "allow".
+# Suppressions, téléchargements (écrivent un fichier local) et options `--write` des scripts :
+# toujours « ask ». Les règles de l'utilisateur sont conservées : seules les entrées que CE module
+# génère (tous modes confondus) sont remplacées à chaque appel.
+
+DATA_DIRS = ("activities", "medical", "nutrition", "planning", "rapports", "gear")
+
+# (préfixes d'outils par serveur) — les noms suivent scripts/arc_sync_tools.py.
+_GARMIN_WRITE = ("schedule_", "upload_", "create_", "add_", "set_", "log_", "update_", "upsert_", "bulk_", "request_reload")
+_GARMIN_DELETE = ("delete_", "remove_", "unschedule_")
+_ICU_WRITE = ("icu_create_", "icu_update_", "icu_add_", "icu_apply_", "icu_bulk_", "icu_duplicate_")
+_ICU_DELETE = ("icu_delete_", "icu_bulk_delete_")
+# Via leanproxy, intervals.icu garde ses noms d'origine (sans « icu_ ») suffixés d'un identifiant.
+_ICU_LEAN_WRITE = ("add_", "update_", "create_", "apply_", "bulk_", "duplicate_")
+_ICU_LEAN_DELETE = ("delete_",)
+
+
+def claude_permission_rules(remote_writes: str = "ask", web: str = "open", engine: Optional[Path] = None) -> dict:
+    """Règles `{allow, ask}` de Claude Code interactif. `engine` : racine du moteur (liste de domaines web)."""
+    if remote_writes not in ("ask", "allow"):
+        raise ConfigError(f"[permissions].remote_writes : « ask » ou « allow » attendu (reçu : {remote_writes!r})")
+    if web not in ("open", "domains", "ask"):
+        raise ConfigError(f"[permissions].web : « open », « domains » ou « ask » attendu (reçu : {web!r})")
+
+    def globs(server: str, prefixes) -> list:
+        return [f"mcp__{server}__{p}*" for p in prefixes]
+
+    servers = ("garmin", "leanproxy__garmin")
+    reads = ["mcp__garmin__get_*", "mcp__leanproxy__garmin__get_*", "mcp__leanproxy__Intervals_icu__get_*",
+             "mcp__intervals__icu_get_*", "mcp__intervals__icu_list_*", "mcp__intervals__icu_search_*",
+             "mcp__Intervals_icu__icu_get_*", "mcp__Intervals_icu__icu_list_*", "mcp__Intervals_icu__icu_search_*",
+             "mcp__strava__get-*", "mcp__coros__query*"]
+    writes, deletes = [], []
+    for server in servers:
+        writes += globs(server, _GARMIN_WRITE)
+        deletes += globs(server, _GARMIN_DELETE)
+    for server in ("intervals", "Intervals_icu"):
+        writes += globs(server, _ICU_WRITE)
+        deletes += globs(server, _ICU_DELETE)
+    writes += globs("leanproxy__Intervals_icu", _ICU_LEAN_WRITE)
+    deletes += globs("leanproxy__Intervals_icu", _ICU_LEAN_DELETE)
+    writes += ["mcp__strava__connect-strava", "mcp__strava__star-segment",
+               "mcp__coros__create*", "mcp__coros__update*", "mcp__coros__schedule*"]
+    deletes += ["mcp__strava__disconnect-strava"]
+    # Un téléchargement écrit un fichier local arbitraire : approbation dans tous les modes.
+    downloads = [f"mcp__{s}__download_*" for s in ("garmin", "leanproxy__garmin", "intervals", "Intervals_icu")]
+    downloads += ["mcp__leanproxy__Intervals_icu__download_*"]
+    scripts_ask = ["Bash(python3 scripts/arc_index.py *--write*)", "Bash(python3 scripts/arc_index.py *--mark-retired*)",
+                   "Bash(python3 scripts/arc_race_debrief.py *--apply*)", "Bash(python3 scripts/garmin_gear_backfill.py *--apply*)"]
+
+    domains = []
+    template = (engine or Path(__file__).resolve().parent.parent) / "templates/settings.telegram.json"
+    try:
+        listed = json.loads(template.read_text(encoding="utf-8")).get("permissions", {}).get("allow", [])
+        domains = [r for r in listed if isinstance(r, str) and r.startswith("WebFetch(domain:")]
+    except (OSError, ValueError):
+        pass
+    web_rules = {"open": ["WebSearch", "WebFetch"], "domains": ["WebSearch"] + domains, "ask": []}[web]
+
+    # Scripts : liste EXACTE de config/chat-policy.toml, jamais un joker de dossier. Les dossiers de données
+    # sont modifiables sans prompt : un joker `skills/*/scripts/*.py` laisserait exécuter, via `..`, un
+    # fichier que le modèle vient d'y écrire. Le refus `..` ferme aussi les chemins relatifs détournés.
+    prefixes = []
+    policy = (engine or Path(__file__).resolve().parent.parent) / "config/chat-policy.toml"
+    try:
+        listed = read_toml(policy).get("shell", {}).get("allowed_prefixes", [])
+        prefixes = [p for p in listed if isinstance(p, str) and p.startswith("python3 ") and "*" not in p]
+    except (OSError, ConfigError):
+        pass
+    script_rules = [r for p in prefixes for r in (f"Bash({p})", f"Bash({p} *)")]
+
+    allow = reads + web_rules + [f"Edit({d}/**)" for d in DATA_DIRS] + script_rules
+    ask = deletes + downloads + scripts_ask
+    if remote_writes == "allow":
+        allow += writes
+    else:
+        ask += writes
+    return {"allow": allow, "ask": ask, "deny": ["Bash(python3 *..*)"]}
+
+
+def cmd_set_claude_permissions(args) -> int:
+    """Pose les règles de `claude_permission_rules` dans `permissions.allow/ask` d'un settings.json."""
+    path = Path(args.file)
+    data = read_json(path)
+    perms = data.setdefault("permissions", {})
+    if not isinstance(perms, dict):
+        raise ConfigError(f"{path} : « permissions » n'est pas un objet JSON.")
+    wanted = claude_permission_rules(args.remote_writes, args.web, Path(args.engine) if args.engine else None)
+    # Entrées que nous possédons, quel que soit le mode : un changement ask <-> allow ne laisse rien derrière.
+    owned = set()
+    for rem in ("ask", "allow"):
+        for w in ("open", "domains", "ask"):
+            rules = claude_permission_rules(rem, w, Path(args.engine) if args.engine else None)
+            owned.update(rules["allow"] + rules["ask"] + rules["deny"])
+    before = json.dumps(data, sort_keys=True)
+    for key in ("allow", "ask", "deny"):
+        current = perms.get(key) or []
+        if not isinstance(current, list):
+            raise ConfigError(f"{path} : « permissions.{key} » n'est pas une liste.")
+        kept = [r for r in current if r not in owned]
+        perms[key] = kept + [r for r in wanted[key] if r not in kept]
+    if json.dumps(data, sort_keys=True) == before:
+        print(f"inchangé: {path} (permissions)")
+        return 0
+    write_json(path, data)
+    print(f"permissions posées: {path} (remote_writes={args.remote_writes}, web={args.web})")
+    return 0
+
+
+def _substitute(value, variables: dict):
+    """Remplace `{{NOM}}` dans toutes les chaînes d'une structure JSON ; un jeton inconnu lève."""
+    if isinstance(value, str):
+        for key, replacement in variables.items():
+            value = value.replace("{{" + key + "}}", replacement)
+        leftover = re.search(r"\{\{[A-Z_]+\}\}", value)
+        if leftover:
+            raise ConfigError(f"variable de modèle non résolue : {leftover.group(0)}")
+        return value
+    if isinstance(value, list):
+        return [_substitute(item, variables) for item in value]
+    if isinstance(value, dict):
+        return {key: _substitute(item, variables) for key, item in value.items()}
+    return value
+
+
+def cmd_render_settings(args) -> int:
+    """Écrit un fichier de réglages Claude Code dédié à partir d'un modèle `{{VARIABLE}}`.
+
+    Utilisé pour la session Telegram : le fichier est passé par `claude --settings`, il ne touche jamais
+    `.claude/settings.local.json` (donc aucune autre session du workspace). Régénéré à chaque appel.
+    """
+    variables = {}
+    for item in args.var or []:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise ConfigError(f"--var attend NOM=valeur (reçu : {name!r})")
+        variables[name] = value
+    rendered = _substitute(read_json(Path(args.template)), variables)
+    path = Path(args.out)
+    if path.is_file() and read_json(path) == rendered:
+        print(f"inchangé: {path}")
+        return 0
+    write_json(path, rendered, backup=False)
+    print(f"écrit: {path}")
     return 0
 
 
@@ -498,6 +694,19 @@ def build_parser() -> argparse.ArgumentParser:
     hook.add_argument("--value", required=True, help="entrée JSON {matcher, hooks: [...]}")
     hook.set_defaults(func=cmd_set_claude_hook)
 
+    perms = sub.add_parser("set-claude-permissions", help="pose les règles allow/ask de Claude Code interactif")
+    perms.add_argument("--file", required=True)
+    perms.add_argument("--remote-writes", choices=("ask", "allow"), default="ask")
+    perms.add_argument("--web", choices=("open", "domains", "ask"), default="open")
+    perms.add_argument("--engine", default="", help="racine du moteur (défaut : celle de ce script)")
+    perms.set_defaults(func=cmd_set_claude_permissions)
+
+    render = sub.add_parser("render-settings", help="écrit un fichier de réglages Claude Code depuis un modèle")
+    render.add_argument("--template", required=True, help="modèle JSON avec des {{VARIABLE}}")
+    render.add_argument("--out", required=True, help="fichier de réglages à écrire (passé à claude --settings)")
+    render.add_argument("--var", action="append", help="NOM=valeur, répétable")
+    render.set_defaults(func=cmd_render_settings)
+
     remove_key = sub.add_parser("remove-json-key", help="retire une clé d'un fichier JSON si présente")
     remove_key.add_argument("--file", required=True)
     remove_key.add_argument("--section", default="", help="chemin pointé, ex. « mcpServers » ou « a.b »")
@@ -540,6 +749,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # Run IA non surveillé (daily-sync.sh pose ARC_LLM_SANDBOX) : lecture seule. Les sous-commandes
+    # d'écriture posent du JSON/TOML à un chemin quelconque (réglages IDE, serveurs MCP, hooks).
+    if os.environ.get("ARC_LLM_SANDBOX") == "1" and args.func is not cmd_get:
+        print("coach_config: écriture refusée depuis un run IA non surveillé (ARC_LLM_SANDBOX).",
+              file=sys.stderr)
+        return 1
     try:
         return args.func(args)
     except ConfigError as exc:
