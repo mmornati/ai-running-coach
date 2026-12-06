@@ -796,7 +796,7 @@ daily-sync. `check = false` coupe tout : aucun appel réseau, aucune mention. Vo
 | `ntfy_token_file` | Fichier d'un jeton d'accès (hors dépôt), optionnel. |
 | `token_alerts`, `token_alert_days` | Alerte avant l'expiration des jetons Garmin (défaut `true`, seuils `[14, 3]` jours ; liste vide = désactivée). |
 
-`scripts/setup-ntfy.sh` écrit ces clés dans `workspace.user.toml`. Voir aussi
+`python3 scripts/arc_notify.py setup` (ou son ancien nom `scripts/setup-ntfy.sh`) écrit ces clés dans `workspace.user.toml`. Voir aussi
 [Votre workspace privé](workspace.md) et [Le coach dans la poche](mobile.md).
 
 ## Vérifier
