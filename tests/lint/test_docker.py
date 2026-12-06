@@ -56,6 +56,19 @@ class TestDockerfile(unittest.TestCase):
         self.assertLess(self.text.rindex("\nCOPY "), chmod.start(), "le chmod doit suivre le dernier COPY")
         self.assertLess(chmod.start(), self.text.index("\nUSER "), "le chmod doit précéder USER (root requis)")
 
+    def test_version_file_can_come_from_the_build(self):
+        """Sans .git dans l'image, arc_version.py lit VERSION : une construction locale le réécrit
+        depuis ARC_VERSION (git describe), sinon le tableau de bord afficherait un numéro en retard."""
+        self.assertRegex(self.text, r'(?m)^ARG ARC_VERSION=""$')
+        write = re.search(r"^RUN if \[ -n \"\$ARC_VERSION\" \]; then .+> VERSION; fi$", self.text, re.MULTILINE)
+        self.assertTrue(write, "écriture de VERSION depuis ARC_VERSION manquante")
+        self.assertLess(self.text.index("COPY VERSION VERSION"), write.start(), "VERSION écrit avant d'être copié")
+        self.assertLess(write.start(), self.text.index("\nUSER "), "VERSION doit être écrit en root, avant USER")
+
+    def test_compose_passes_the_version_to_the_build(self):
+        compose = (DEPLOY / "compose.yaml").read_text(encoding="utf-8")
+        self.assertIn('ARC_VERSION: "${ARC_VERSION:-}"', compose)
+
     def test_memory_index_on_mounted_workspace(self):
         """Le workspace est monté en lecture seule : l'index doit vivre en mémoire."""
         entry = re.search(r"^ENTRYPOINT\s+(.+)$", self.text, re.MULTILINE).group(1)

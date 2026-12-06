@@ -42,12 +42,16 @@ ENGINE="$ARC_ENGINE_ROOT"
     || die "Reconstruction des conteneurs refusée en headless : lancez-la depuis un terminal."
 
 # Révision attendue : HEAD du dépôt (ou la version publiée, pour un moteur sans git).
+# ARC_VERSION : numéro affiché par le tableau de bord, écrit dans le VERSION de l'image (sans
+# .git) ; le fichier du dépôt peut retarder d'une release. Vide : l'image garde ce fichier.
+ARC_VERSION=""
 if [[ -e "$ENGINE/.git" ]] && have git; then
     ARC_REVISION="$(git -C "$ENGINE" rev-parse HEAD)"
+    ARC_VERSION="$(git -C "$ENGINE" describe --tags --match 'v[0-9]*' 2>/dev/null || true)"
 else
     ARC_REVISION="$(cat "$ENGINE/VERSION" 2>/dev/null || echo inconnue)"
 fi
-export ARC_REVISION
+export ARC_REVISION ARC_VERSION
 
 # « projet<TAB>dossier<TAB>fichiers compose (virgules)<TAB>service<TAB>conteneur » des conteneurs
 # compose en cours construits depuis le moteur. Docker absent, démon injoignable : liste vide.

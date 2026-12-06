@@ -16,6 +16,8 @@ services:
       args:
         # Fourni par scripts/update-docker.sh (git rev-parse HEAD) : étiquette de version de l'image.
         ARC_REVISION: "${ARC_REVISION:-}"
+        # Fourni par scripts/update-docker.sh (git describe) : version affichée par le tableau de bord.
+        ARC_VERSION: "${ARC_VERSION:-}"
     image: ai-running-coach-dashboard:local
     container_name: ai-running-coach-dashboard
     restart: unless-stopped

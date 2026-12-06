@@ -24,6 +24,11 @@ COPY scripts/ scripts/
 COPY web/ web/
 COPY config/ config/
 COPY VERSION VERSION
+# Version affichée (scripts/arc_version.py lit VERSION : l'image n'a pas de .git). Le fichier du
+# dépôt peut retarder d'une release ; scripts/update-docker.sh passe `git describe` du moteur.
+# Vide : le fichier du dépôt reste tel quel (publish.yml le réécrit déjà depuis le tag).
+ARG ARC_VERSION=""
+RUN if [ -n "$ARC_VERSION" ]; then printf '%s\n' "${ARC_VERSION#v}" > VERSION; fi
 # COPY garde les droits de l'hôte : un `git pull` lancé avec un umask 077 laisse
 # des fichiers en 600, illisibles par l'utilisateur 1000 (« Permission denied »
 # au démarrage). Le moteur est en lecture pour tous dans l'image.
