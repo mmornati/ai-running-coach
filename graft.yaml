@@ -42,6 +42,7 @@ sensitive_paths:
   - "scripts/arc_llm_sync.py"
   - "scripts/arc_openwearables.py"
   - "scripts/setup-ntfy.sh"
+  - "scripts/arc_notify.py"
   # Chat, approbations, serveur (dont le brief Horae à jeton, POST /mcp), Telegram, mode famille
   - "scripts/arc_chat*.py"
   - "scripts/arc_serve.py"
