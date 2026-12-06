@@ -20,7 +20,7 @@ import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from tests.install.test_llm_chat_ops import (SECRET, _curl_calls, _events_file, _run_sync, _stub_opencode,
+from tests.install.test_llm_chat_ops import (SECRET, _ntfy_calls, _events_file, _run_sync, _stub_opencode,
                                              _write_config, _write_llm_env)
 from tests.lib.asserts import InstallAsserts
 from tests.lib.local_http import HTTPServer as LocalHTTPServer
@@ -282,7 +282,7 @@ class SyncFailureTests(InstallAsserts):
             "name": "APIError", "data": {"statusCode": status, "message": message}}}])
         proc = _run_sync(sb, ARC_STUB_OPENCODE_OUT=str(out), ARC_STUB_OPENCODE_RC="1")
         self.assertFailed(proc)
-        return " ".join(_curl_calls(sb))
+        return " ".join(_ntfy_calls(sb))
 
     def test_daily_quota_has_its_own_notification(self):
         with Sandbox() as sb:

@@ -340,7 +340,8 @@ def _sync(sb: Sandbox, *args: str, **env):
 
 
 def _curl(sb: Sandbox) -> list:
-    return [a for _, a in sb.stub_calls("curl")]
+    """Notifications reçues par le faux ntfy du bac à sable (titre, priorité, tags, corps)."""
+    return sb.ntfy_texts()
 
 
 class SyncSubscriptionTests(InstallAsserts):
