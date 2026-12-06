@@ -3,7 +3,7 @@
 Verrouille, sans rien exécuter de réseau :
 - les réglages de `templates/settings.telegram.json` (rendus dans un fichier DÉDIÉ passé par
   `claude --settings`) restent alignés sur `config/chat-policy.toml` (arc_chat_policy.Policy) et sur les
-  refus de `scripts/lib/sync_tools.sh` : aucune écriture Garmin / COROS / Strava / intervals.icu dans `allow`,
+  refus de `scripts/arc_sync_tools.py` : aucune écriture Garmin / COROS / Strava / intervals.icu dans `allow`,
   aucun joker d'`allow` qui couvre une écriture connue ;
 - le hook PreToolUse (scripts/arc_telegram_hook.py) : même traduction d'outils que le chat du tableau de bord,
   « allow » pour Bash seulement, échec fermé, pièces jointes de `reply` contrôlées ;
@@ -55,7 +55,7 @@ def policy() -> Policy:
 
 
 def sync_write_tools(source: str) -> list:
-    out = subprocess.run(["bash", "-c", f"source scripts/lib/sync_tools.sh; sync_write_tools {source}"],
+    out = subprocess.run([sys.executable, "scripts/arc_sync_tools.py", "write", source],
                          cwd=REPO, capture_output=True, text=True, check=True).stdout
     return out.split()
 
@@ -102,7 +102,7 @@ class TestPermissionsFollowThePolicy(unittest.TestCase):
                              f"{rule} figure dans allow alors que la politique ne l'autorise pas d'office")
 
     def test_no_allow_wildcard_covers_a_known_write_tool(self):
-        """Aucun outil d'écriture de sync_tools.sh n'est couvert par une règle d'allow (nom exact ou joker)."""
+        """Aucun outil d'écriture de arc_sync_tools.py n'est couvert par une règle d'allow (nom exact ou joker)."""
         allowed = [mcp_rule(r) for r in template()["allow"] if mcp_rule(r) and r != PLUGIN_RULE]
         aliases = {"Intervals_icu": "intervals"}
         for server in SERVERS:

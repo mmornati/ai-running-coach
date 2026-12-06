@@ -31,6 +31,7 @@ sensitive_paths:
   - "scripts/daily-sync.sh"
   - "scripts/migrate-sync-127.sh"
   - "scripts/lib/**"
+  - "scripts/arc_sync_tools.py"
   - "scripts/arc_engine_update.py"
   - "scripts/arc_update_check.py"
   # Identifiants, jetons, connexion des IA
@@ -110,7 +111,7 @@ rules:
 
   # Le périmètre de sécurité, quel que soit l'auteur : un humain.
   - name: safety-core
-    match: { paths: [".github/workflows/**", ".circleci/**", "/install.sh", "scripts/lib/**", "scripts/daily-sync.sh", "scripts/update-coach.sh", "scripts/arc_credentials.py", "scripts/arc_coros_*.py", "scripts/arc_llm*.py", "scripts/arc_chat*.py", "scripts/arc_serve.py", "scripts/arc_brief.py", "scripts/arc_family.py", "scripts/arc_telegram.py", "/Dockerfile", "deploy/**", "macos/**"] }
+    match: { paths: [".github/workflows/**", ".circleci/**", "/install.sh", "scripts/lib/**", "scripts/arc_sync_tools.py", "scripts/daily-sync.sh", "scripts/update-coach.sh", "scripts/arc_credentials.py", "scripts/arc_coros_*.py", "scripts/arc_llm*.py", "scripts/arc_chat*.py", "scripts/arc_serve.py", "scripts/arc_brief.py", "scripts/arc_family.py", "scripts/arc_telegram.py", "/Dockerfile", "deploy/**", "macos/**"] }
     require: { humans: 1 }
 
   # Changement sensible écrit par un agent : deux relectures (le dépôt a trois personnes
