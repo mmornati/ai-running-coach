@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
 import arc_notify as N  # noqa: E402
+import arc_runtime as R  # noqa: E402
 from tests.lib.fake_ntfy import FakeNtfy  # noqa: E402
 
 CLOSED_PORT_URL = "http://127.0.0.1:9"
@@ -75,7 +76,11 @@ class NotifyTestCase(unittest.TestCase):
         out, errs = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errs), \
                 mock.patch.object(N.sys, "stdin", stdin if stdin is not None else _Tty()):
-            code = N.main(list(argv))
+            try:
+                code = N.main(list(argv))
+            except SystemExit as exc:              # WorkspaceLockError : message, sortie 1
+                errs.write(f"{exc.code}\n" if isinstance(exc.code, str) else "")
+                code = 1 if isinstance(exc.code, str) else exc.code
         return code, out.getvalue(), errs.getvalue()
 
 
@@ -130,7 +135,7 @@ class TestSettings(NotifyTestCase):
 
     def test_engine_config_is_used_when_the_workspace_has_none(self):
         shared, user = N.config_paths(self.ws)
-        self.assertEqual(shared, N.ENGINE / "config/workspace.toml")
+        self.assertEqual(shared, R.ENGINE / "config/workspace.toml")
         self.assertEqual(user, self.ws / "config/workspace.user.toml")
 
     def test_invalid_toml_elsewhere_is_read_tolerantly(self):
@@ -143,29 +148,8 @@ class TestSettings(NotifyTestCase):
         self.assertIn("lecture tolérante", out.getvalue())
 
 
-class TestResolveWorkspace(NotifyTestCase):
-    def test_env_then_pointer_then_engine(self):
-        self.assertEqual(N.resolve_workspace(), self.ws)
-        del os.environ["ARC_WORKSPACE"]
-        self.assertEqual(N.resolve_workspace(), N.ENGINE)
-        pointer = self.home / ".config/ai-running-coach/workspace"
-        pointer.parent.mkdir(parents=True)
-        pointer.write_text(f"{self.ws}\nignoré\n")
-        self.assertEqual(N.resolve_workspace(), self.ws)
-        pointer.write_text("")
-        self.assertEqual(N.resolve_workspace(), N.ENGINE)
-        os.environ["ARC_WORKSPACE"] = str(self.root / "absent")
-        self.assertEqual(N.resolve_workspace(), N.ENGINE)
-
-    def test_locked_workspace_never_falls_back(self):
-        os.environ["ARC_LOCK_WORKSPACE"] = "1"
-        self.assertEqual(N.resolve_workspace(), self.ws.resolve())
-        os.environ["ARC_WORKSPACE"] = str(self.root / "absent")
-        with self.assertRaisesRegex(N.NotifyError, "ARC_LOCK_WORKSPACE"):
-            N.resolve_workspace()
-        os.environ["ARC_WORKSPACE"] = ""
-        with self.assertRaises(SystemExit):
-            N.resolve_workspace()
+class TestLockedWorkspace(NotifyTestCase):
+    """Résolution du workspace : `arc_runtime` (tests/data/test_arc_runtime.py). Ici, son effet sur `send`."""
 
     def test_send_refuses_a_locked_run_without_workspace(self):
         os.environ.update(ARC_LOCK_WORKSPACE="1", ARC_WORKSPACE=str(self.root / "absent"))
