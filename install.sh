@@ -3830,6 +3830,8 @@ services:
       args:
         # Révision git du moteur, fournie par scripts/update-docker.sh (/update-coach).
         ARC_REVISION: "\${ARC_REVISION:-}"
+        # Version affichée (git describe), aussi fournie par scripts/update-docker.sh.
+        ARC_VERSION: "\${ARC_VERSION:-}"
     image: ai-running-coach-dashboard:local
     container_name: $DASH_PROJECT
     restart: unless-stopped

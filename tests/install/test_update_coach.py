@@ -51,6 +51,7 @@ case "$1" in
         else
             # « up -d » : le conteneur tourne désormais l'image de la révision passée par ARC_REVISION.
             [[ "$1" == up ]] && printf '%s' "$ARC_REVISION" > "$HOME/rev-$project"
+            [[ "$1" == build ]] && printf '%s' "${ARC_VERSION-<absente>}" > "$HOME/version-$project"
             printf '%s %s\\n' "$project" "$*" >> "$HOME/docker-calls"
         fi ;;
 esac
@@ -299,6 +300,25 @@ class UpdateCoach(unittest.TestCase):
         proc = self.run_docker(**env)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.run_docker("--check", **env).returncode, 0)
+
+    def test_update_docker_passes_the_engine_version_to_the_build(self):
+        """Le VERSION du dépôt peut retarder : l'image reçoit `git describe` du moteur."""
+        env = self.fake_docker(("coach", str(self.engine)))
+        (self.home / "rev-coach").write_text("0123456789abcdef", encoding="utf-8")
+        git(self.engine, "fetch", "-q", "--tags", "origin")
+        git(self.engine, "merge", "-q", "--ff-only", "v1.1.0")
+        (self.engine / "VERSION").write_text("1.0.0\n", encoding="utf-8")  # fichier en retard
+        proc = self.run_docker(**env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((self.home / "version-coach").read_text(encoding="utf-8"), "v1.1.0")
+
+    def test_update_docker_without_git_keeps_the_version_file(self):
+        env = self.fake_docker(("coach", str(self.engine)))
+        (self.home / "rev-coach").write_text("0123456789abcdef", encoding="utf-8")
+        shutil.rmtree(self.engine / ".git")
+        proc = self.run_docker(**env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((self.home / "version-coach").read_text(encoding="utf-8"), "")
 
     def test_update_docker_without_containers(self):
         self.assertEqual(self.run_docker("--check", **self.fake_docker()).returncode, 3)
