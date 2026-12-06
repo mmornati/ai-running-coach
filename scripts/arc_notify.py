@@ -49,6 +49,9 @@ from coach_config import set_toml_key  # noqa: E402
 DEFAULT_URL = "https://ntfy.sh"
 DEFAULT_TOKEN_FILE = "~/.config/ai-running-coach/ntfy.token"
 SEND_TIMEOUT_S = 15
+# User-Agent explicite : celui de urllib (« Python-urllib/3.x ») est refusé par Cloudflare
+# (erreur 1010, « browser signature banned ») devant un ntfy auto-hébergé ; curl passait.
+USER_AGENT = "ai-running-coach (arc_notify)"
 
 
 class NotifyError(Exception):
@@ -120,7 +123,8 @@ def post(conf: dict, title: str, message: str, priority: str = "3", tags: str = 
     """Publie sur le sujet configuré. Lève NotifyError (configuration) ou OSError (réseau, HTTP)."""
     if not conf.get("ntfy_topic"):
         raise NotifyError("ntfy_topic manquant — lancez scripts/arc_notify.py setup")
-    headers = {"Title": _header(title), "Priority": str(priority), "Tags": _header(tags)}
+    headers = {"Title": _header(title), "Priority": str(priority), "Tags": _header(tags),
+               "User-Agent": USER_AGENT}
     if actions:
         headers["Actions"] = _header(actions)
     if conf.get("ntfy_token_file"):
