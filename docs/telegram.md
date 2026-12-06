@@ -227,7 +227,7 @@ bonne volonté du modèle — mais il faut en connaître la limite :
 installation et passé par `claude --settings` à cette session seulement (pas pendant l'appairage) ;
 `settings.local.json` n'est jamais modifié. Les autres sessions du workspace — synchronisation sans surveillance, `/coach-setup`, terminal — ne sont pas
 concernées. `uninstall` supprime ce fichier. Il suit `config/chat-policy.toml` et les refus de
-`scripts/lib/sync_tools.sh` :
+`scripts/arc_sync_tools.py` :
 
 - **Le hook `PreToolUse`** (`scripts/arc_telegram_hook.py`, sur *tous* les outils) applique
   `arc_chat_policy.Policy.decide`, avec **la même traduction d'appels que le chat du tableau de bord**

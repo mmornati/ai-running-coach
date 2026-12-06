@@ -29,7 +29,7 @@ Toutes les règles d'`AGENTS.md` restent valables : bilan matinal selon
 
 `coach-telegram-chat.sh install` écrit `.claude/telegram-chat.settings.json` (modèle
 `templates/settings.telegram.json`), passé par `claude --settings` à cette session seulement, avec un hook
-`PreToolUse` en échec fermé. Il suit `config/chat-policy.toml` et `scripts/lib/sync_tools.sh` : lectures et
+`PreToolUse` en échec fermé. Il suit `config/chat-policy.toml` et `scripts/arc_sync_tools.py` : lectures et
 écritures de données (dossiers `activities/`, `medical/`, `nutrition/`, `planning/`, `rapports/`, `gear/`)
 autorisées ; écritures Garmin, COROS, Strava et intervals.icu en `ask` ; suppressions, secrets et
 modification des réglages en `deny`. Un `ask` est relayé à Telegram mais n'arrête pas un compte autorisé

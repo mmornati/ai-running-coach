@@ -425,7 +425,7 @@ def cmd_set_claude_hook(args) -> int:
 
 DATA_DIRS = ("activities", "medical", "nutrition", "planning", "rapports", "gear")
 
-# (préfixes d'outils par serveur) — les noms suivent scripts/lib/sync_tools.sh.
+# (préfixes d'outils par serveur) — les noms suivent scripts/arc_sync_tools.py.
 _GARMIN_WRITE = ("schedule_", "upload_", "create_", "add_", "set_", "log_", "update_", "upsert_", "bulk_", "request_reload")
 _GARMIN_DELETE = ("delete_", "remove_", "unschedule_")
 _ICU_WRITE = ("icu_create_", "icu_update_", "icu_add_", "icu_apply_", "icu_bulk_", "icu_duplicate_")
