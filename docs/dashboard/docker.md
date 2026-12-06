@@ -222,6 +222,52 @@ propre middleware : `authelia@docker`, ou un `basicAuth` défini dans la
 configuration dynamique de Traefik. Avec un point d'entrée HTTPS géré par Traefik,
 `TRAEFIK_ENTRYPOINT=websecure` (le nom habituel).
 
+## Images publiées (GHCR)
+
+L'image du tableau de bord est aussi construite par la CI et publiée sur GitHub Container
+Registry, pour `linux/amd64` et `linux/arm64` :
+`ghcr.io/mmornati/ai-running-coach-dashboard`. Le compose ci-dessus la construit encore
+localement ; l'image publiée prépare le passage à un simple `docker compose pull`.
+
+| Étiquette | Contenu |
+|---|---|
+| `:latest` | La plus haute release stable. Jamais la tête de `main`. |
+| `:X.Y.Z`, `:X.Y` | Une release (`:X.Y` suit son dernier correctif). |
+| `:X.Y.Z-rc.N` | Une pré-version : jamais `:latest` ni `:X.Y`. |
+| `:edge` | La tête de `main`, publiée seulement **après** le succès des tests (workflow *Tests*) sur ce commit. Pour tester avant une release. |
+| `:sha-<7>` | Un commit précis (toutes les images en portent une). |
+| `:branch-<nom>` | Une branche, publiée à la demande : Actions → *Publish images* → *Run workflow*. |
+
+`:edge` ne reçoit donc jamais un commit dont les tests ont échoué : un serveur qui la
+suit chaque nuit peut s'y fier. De même, *Tag a release* refuse de taguer `main` si le job
+*Tests* n'a pas réussi sur le commit visé.
+
+Chaque image porte la révision construite (`org.opencontainers.image.revision`), la même
+que celle comparée par `scripts/update-docker.sh --check`, ainsi qu'une attestation de
+provenance et un SBOM.
+
+## Brief Horae
+
+`compose.brief.yaml` (à ajouter à `COMPOSE_FILE`) expose l'outil MCP `brief` sur `POST /mcp` pour la
+note du matin de [Horae](https://github.com/horae-dev/horae) : un routeur Traefik sans SSO sur ce seul
+chemin, protégé par un jeton porteur lu dans un secret (`HORAE_BRIEF_TOKEN_FILE_HOST`). Voir
+[Le brief Horae](horae.md).
+
+## Mode famille
+
+Un seul conteneur de tableau de bord (et un seul de chat) peut servir **plusieurs athlètes**, chacun
+dans son workspace, aiguillés par l'identité que pose Authentik (`X-authentik-username`) : voir
+[Mode famille](../family.md). Deux compléments compose, à ajouter à `COMPOSE_FILE` :
+
+| Fichier | Effet |
+|---|---|
+| `compose.family.yaml` | tableau de bord en `--family` ; registre (`ARC_FAMILY_FILE`) et dossier parent des workspaces (`ARC_FAMILY_ROOT`) montés aux mêmes chemins que sur l'hôte, **en lecture seule** |
+| `compose.chat.family.yaml` (après `compose.chat.yaml`) | chat en `--family`, workspaces en **lecture-écriture** ; la route ntfy sans SSO accepte le `~` du jeton lié au membre |
+
+Sans ces fichiers, rien ne change : le conteneur reste mono-athlète. Le registre exige
+`[family].trusted_proxies` (le conteneur Traefik) : sans lui, le tableau de bord et le chat
+refusent de démarrer. Redémarrez les deux conteneurs après chaque ajout de membre.
+
 ## Ce que garantit le conteneur
 
 | Garantie | Comment |
@@ -230,9 +276,9 @@ configuration dynamique de Traefik. Avec un point d'entrée HTTPS géré par Tra
 | Rien n'est écrit dans le conteneur | `read_only: true`, seul `/tmp` est un tmpfs |
 | Pas de privilèges | Utilisateur non root (`ARC_UID`), `cap_drop: ALL`, `no-new-privileges` |
 | Pas d'accès direct | Aucun port publié : seul Traefik, sur son réseau, l'atteint |
-| Pas d'accès sans connexion | Middleware d'authentification obligatoire, compose refuse de démarrer sans |
+| Pas d'accès sans connexion | Middleware d'authentification obligatoire, compose refuse de démarrer sans (seule exception, opt-in : `POST /mcp` du [brief Horae](horae.md), protégé par un jeton porteur) |
 | Pas de *DNS rebinding* | Seul `ARC_DASHBOARD_HOST` est accepté ; le serveur refuse de démarrer s'il n'est pas déclaré |
-| Lecture seule côté HTTP | `POST`, `PUT`, `DELETE`, `PATCH` → 405 |
+| Lecture seule côté HTTP | `POST`, `PUT`, `DELETE`, `PATCH` → 405 (le `POST /mcp` du brief Horae ne fait que lire) |
 | Contenu verrouillé | En-tête `Content-Security-Policy` strict, émis par le serveur ; seul l'hôte de `[dashboard].map_tiles` (tuiles de carte) y est ajouté aux images |
 
 !!! note "En-têtes de sécurité ajoutés par le proxy"

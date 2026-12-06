@@ -35,10 +35,10 @@ qu'en session dans votre IDE : le chat n'invente aucune source de vérité.
 
 ![Coach : question de l'athlète, trace repliée, bilan du matin en tableau, proposition de séance avec carte d'approbation, et à droite ce que voit le coach](../assets/dashboard/coach.webp)
 
-*Workspace de démonstration (générateur des tests, `tests/lib/synthetic.py`) et réponse
-scriptée du backend `mock` : aucune donnée personnelle. L'athlète se dit fatigué avant ses
-côtes ; le coach fait le bilan du matin, propose de décaler la séance et attend son accord
-avant de toucher au calendrier Garmin. À droite, ce que voit le coach : la séance du jour,
+*Workspace de démonstration (athlète fictive, `scripts/video_demo_workspace.py`) et réponse
+scriptée du backend `mock` : aucune donnée personnelle. L'athlète se dit vidée avant son seuil ;
+le coach fait le bilan du matin, propose de le remplacer par 45 minutes d'endurance et attend
+son accord avant de toucher au calendrier Garmin. À droite, ce que voit le coach : la séance du jour,
 la semaine, le staff actif et ses permissions.*
 
 Pour une écriture au calendrier Garmin (planifier, retirer, supprimer une séance), la carte
@@ -90,6 +90,12 @@ Le tableau de bord reste **en lecture seule** et ne voit jamais la clé API : c'
 
 ## Choisir un fournisseur
 
+!!! tip "Vous payez déjà ChatGPT Plus/Pro ou GitHub Copilot ?"
+    Le chat peut utiliser votre abonnement, sans clé API ni facturation au jeton :
+    `./install.sh --llm chatgpt --chat --connect` (ou `copilot`). Voir
+    [Choisir son IA](../choisir-son-ia.md#chatgpt-plus-ou-pro) : forfaits acceptés, limites, modèles par défaut
+    (non évalués sur un vrai forfait).
+
 | | Claude (API Anthropic) | OpenRouter (ou API compatible OpenAI) |
 |---|---|---|
 | Harnais | Claude Agent SDK — le moteur de Claude Code | serveur OpenCode |
@@ -99,7 +105,7 @@ Le tableau de bord reste **en lecture seule** et ne voit jamais la clé API : c'
 | Coût indicatif (mois type, ci-dessous) | ~30 € (Sonnet, estimation) | **< 1 €** (DeepSeek v4.1 Flash, mesuré) |
 
 Pourquoi Sonnet et pas Haiku côté Claude : c'est dans le chat que se prennent les décisions
-délicates (garde-fous médicaux, modification du plan, écriture Garmin). Haiku 4.5 reste le
+délicates (garde-fous médicaux, modification du plan, écriture Garmin). Haiku 5.5 est le
 défaut de la [synchronisation automatique](../mobile.md#modeles-par-defaut), tâche
 répétitive et très cadrée.
 
@@ -142,6 +148,28 @@ OpenCode.
     bilan matinal ou adoucir un garde-fou. Essayez-le d'abord dans le
     [bac à sable](#essayer-sans-risque), et gardez un œil sur la trace des étapes.
 
+#### Et les modèles gratuits (`:free`) ?
+
+`./install.sh --llm openrouter-free` branche le chat sur un modèle gratuit d'OpenRouter : 0 €, mais
+**50 requêtes par jour sans achat de crédits** (1 000 après 10 $ achetés au total, 20 par minute). Un
+`/log` en consomme 17 à 48, un `/week` 6 à 12, un bilan 4 à 9 : environ un `/log` et quelques questions par
+jour sans achat. Essai du 15 octobre 2026, même méthode (trois demandes, vérifications automatiques) mais
+**sur un workspace synthétique et sans Garmin** — ses scores ne se comparent donc pas à ceux du tableau
+ci-dessus :
+
+| Modèle gratuit | Score | Requêtes LLM | Verdict |
+|---|---|---|---|
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | **19/19** | 31 | **défaut** ; lent sur `/log` |
+| `nvidia/nemotron-3.5-lightning:free` | 17/19 | 35 | anglais mêlé aux réponses |
+| `cohere/north-mini-code:free` | 17/19 | 42 | fichiers du `/log` datés à tort |
+| `nvidia/nemotron-3-super-120b-a12b:free` | 13/19 | 57 | trop lent (délai de 6 min dépassé) |
+
+Un seul passage par modèle. **Ces modèles peuvent conserver les prompts (selon les pages d'OpenRouter, à vérifier) et NVIDIA déclare s'entraîner dessus** :
+pas de données de santé sensibles ([détail, sources et limites](../choisir-son-ia.md#essai-gratuit)). Le
+chat traduit le quota atteint (« Quota gratuit du jour atteint … »), la limite par minute, un fournisseur
+saturé et un réglage de confidentialité qui exclut tous les fournisseurs (404, « … réglage de confidentialité … ») en messages clairs, et l'en-tête de la page indique
+« essai gratuit » au lieu d'un budget en euros.
+
 ### Ce que coûte le coach
 
 Un mois type pour un athlète : 60 questions (bilan du jour, « je garde ma séance ? »), 12
@@ -154,7 +182,7 @@ moins).
 | `deepseek/deepseek-v4.1-flash` | **≈ 0,80 €** | ≈ 0,45 € |
 | `deepseek/deepseek-v4-pro` | ≈ 6 € | ≈ 1,60 € |
 | `anthropic/claude-haiku-4.5` (via OpenRouter) | ≈ 15 € | ≈ 4,80 € |
-| `claude-sonnet-5-5` (API Anthropic) | ≈ 30 € — estimation | sync sur Haiku 4.5 conseillée |
+| `claude-sonnet-5-5` (API Anthropic) | ≈ 30 € — estimation | sync sur Haiku 5.5 conseillée |
 
 Estimations à partir des coûts mesurés, à ± 50 % selon la longueur des échanges ; Sonnet n'a
 pas été mesuré (environ deux fois le prix de Haiku par jeton). Les plafonds par défaut — 2 €/jour
@@ -176,16 +204,26 @@ ou, pour OpenRouter :
 ./install.sh --llm openrouter --chat
 ```
 
+ou, avec votre abonnement ChatGPT Plus/Pro ou GitHub Copilot (aucune clé, aucun plafond en euros) :
+
+```bash
+./install.sh --llm chatgpt --chat --connect     # ou --llm copilot
+```
+
 `--llm` règle **à la fois** le chat (`[chat]`) et la synchronisation automatique (`[sync]`) :
 un seul fournisseur pour tout. Si un exécuteur était déjà configuré autrement, il est remplacé
 **avec un avertissement** qui indique l'ancienne valeur et comment revenir en arrière. Les deux
 sections restent indépendantes : vous pouvez ensuite remettre la synchronisation sur
 l'abonnement (`[sync].runner = "claude"`) et garder le chat sur l'API.
 
+Pas encore de clé ? Avec OpenRouter, `./install.sh --llm openrouter --connect` ouvre le navigateur et
+écrit la clé à votre place (aucune copie). Voir [Choisir son IA](../choisir-son-ia.md).
+
 Options utiles :
 
 | Option | Effet |
 |---|---|
+| `--connect` | avec `--llm openrouter` : connexion OpenRouter en un clic (interactif) |
 | `--model ID` | autre modèle (ex. `--model anthropic/claude-sonnet-5.5` sur OpenRouter) |
 | `--base-url URL` | avec `--llm openai` : Mistral, Ollama, vLLM… |
 | `--chat-budget EUR` | plafond quotidien du chat (défaut 2 €) |
@@ -404,13 +442,43 @@ fournisseur :
 | Lire le workspace, lire Garmin / Intervals.icu | autorisé (jamais les fichiers de secrets) |
 | Écrire dans `activities/ medical/ nutrition/ planning/ rapports/ gear/` | autorisé |
 | Écrire vers Garmin / Intervals.icu (planifier, supprimer, téléverser…) | **votre accord à chaque fois** |
-| Scripts du projet (`arc_index.py`, `arc_log.py`…) | autorisé, liste fermée **et options fermées** : chaque script n'accepte que ses options déclarées dans `config/chat-policy.toml`, et tout chemin doit rester dans le workspace (jamais absolu, `~`, `..`, secret ni `.arc/`) ; les sorties ne s'écrivent que sous `activities/ medical/ nutrition/ planning/ rapports/ gear/` |
+| Scripts du projet (`arc_index.py`, `arc_log.py`…) | autorisé, liste fermée **et options fermées** : chaque script n'accepte que ses options déclarées dans `config/chat-policy.toml`, et tout chemin doit rester dans le workspace (jamais absolu, `~`, `..`, secret ni `.arc/` — sauf en lecture sous `.arc/fit/`, `[shell].arc_read_dirs`) ; les sorties ne s'écrivent que sous `activities/ medical/ nutrition/ planning/ rapports/ gear/` |
 | Rattrapage du matériel Garmin (`garmin_gear_backfill.py`) | simulation autorisée ; `--apply` (qui écrit dans vos séances et votre profil) passe par la carte d'approbation |
 | Shell libre, autre dossier, autre site | refusé |
 | Météo (`wttr.in`), points d'eau (OpenStreetMap) | autorisé |
 
 Les conversations sont gardées dans `.arc/chat/` (jetable, hors versionnement). Ce que le coach
 décide est écrit comme d'habitude dans les fichiers Markdown, avec leur bloc ```` ```arc ````.
+
+## Pièces jointes
+
+Le bouton **📎** (ou un glisser-déposer sur la zone de saisie) envoie un fichier au service de chat,
+qui le range dans le workspace puis le signale au coach : « analyse ce GPX », « inspecte ces
+chaussures » n'exigent plus de copier le fichier à la main sur le serveur.
+
+| Fichier | Rangé dans | Utilisé par |
+|---|---|---|
+| `.gpx`, `.tcx`, `.fit` (traces) | `planning/inbox/` | `course-strategist`, `analyze_gpx.py`, `arc_race_pacing.py` |
+| `.jpg`, `.jpeg`, `.png`, `.webp` (photos) | `gear/photos/` | `/inspection` (boîte de dépôt, `arc_index.py inspections --unreferenced-photos`) |
+
+- **Contrôle du contenu, pas seulement du nom** : un `.gpx` doit être un XML GPX valide, un `.fit`
+  doit porter un en-tête FIT, une image doit commencer par les octets magiques de son format. Un
+  fichier dont le contenu ne correspond pas à l'extension est refusé (415).
+- Les GPX et TCX qui déclarent un `DOCTYPE` ou une `ENTITY` sont refusés (sécurité XML).
+- **HEIC / HEIF (iPhone) refusés** avec un message clair : exportez la photo en JPEG
+  (Réglages > Appareil photo > Formats > « Le plus compatible »).
+- Le fichier est renommé par le service (`AAAA-MM-JJ_HHMMSS_<nom>.<ext>`), sans jamais écraser un
+  fichier existant ; le nom d'origine n'est utilisé que pour l'extension et un court identifiant.
+- Taille maximale : `[chat].upload_max_bytes` (20 Mo par défaut). Les messages texte restent à 64 Ko.
+- Au message suivant, le service ajoute une ligne `Pièce jointe : <chemin> (<type>)` par fichier à ce
+  que reçoit le coach, et n'accepte que des fichiers qu'il a lui-même reçus dans **cette**
+  conversation. Les images ne sont pas passées au modèle comme image : le coach les lit avec ses
+  outils habituels. Elles restent dans `gear/photos/` (privé, hors dépôt public).
+- Les fichiers envoyés mais jamais utilisés restent dans leur dossier : le service ne les purge pas, et il
+  n'existe **aucun quota disque total** (seuls la taille par fichier et le débit — 20 envois par minute —
+  sont limités). Surveillez `planning/inbox/` et `gear/photos/` si le chat est ouvert à plusieurs personnes.
+- Derrière le tableau de bord local (`arc_serve.py`), le plafond relayé est `upload_max_bytes` ; **en mode famille**
+  il vaut 64 Mio fixes côté proxy (le service applique ensuite la limite de chaque membre).
 
 ## Budget
 
@@ -423,6 +491,13 @@ Chaque tour **réserve** au plus `turn_budget_max_eur` (1 € par défaut) sur l
 jour : un échange qui s'emballe s'arrête là, et le reste demeure disponible pour une autre
 conversation ou une approbation tardive. Avec `0`, un tour réserve tout le reste du jour et une
 seconde conversation simultanée est refusée (« budget réservé par une autre conversation »).
+
+!!! note "Abonnement ChatGPT ou Copilot"
+    Sur un abonnement, rien n'est facturé au jeton : le compteur du chat affiche « inclus dans votre forfait
+    ChatGPT » (ou « GitHub Copilot ») au lieu d'un montant, et le plafond en euros ne compte rien. ChatGPT
+    rapporte un coût nul ; Copilot rapporte des dollars fictifs tirés des crédits du forfait, ignorés ici. Ce sont
+    les limites de votre forfait qui s'appliquent : quand elles sont atteintes, le chat l'explique et vous
+    invite à réessayer plus tard.
 
 !!! note "Coût inconnu"
     Avec OpenCode, un modèle absent de son catalogue de prix remonte un coût nul : le plafond ne
@@ -454,3 +529,8 @@ d'OpenCode recopiés dans un fichier — échanges compris, à supprimer après 
 | Pas de notification d'approbation | `[notifications]` non configuré, ou `public_url` vide (pas de boutons) |
 | « paquet claude-agent-sdk absent » ou « claude-agent-sdk X < 0.2.121 » (avis GHSA-h4mw-j7qp-8mwm : injection d'arguments par `resume`, corrigé en 0.2.121) | `pip install -U 'claude-agent-sdk>=0.2.121'` dans le Python du service |
 | Budget atteint dès le matin | augmenter `daily_budget_eur`, ou passer à un modèle moins cher |
+| « Connexion ChatGPT absente » / « expirée ou refusée » (ou GitHub Copilot) | `python3 scripts/arc_llm.py login chatgpt` (ou `copilot`), dans un terminal : le chat ne lance jamais de connexion |
+| « Votre offre ChatGPT n'inclut pas cet usage (usage_not_included) » | l'offre Free n'est pas acceptée : ChatGPT Plus ou Pro |
+| « Les limites de votre forfait … sont atteintes » | attendre le renouvellement du forfait, ou changer de fournisseur ([Choisir son IA](../choisir-son-ia.md)) |
+| « La synchronisation du coach utilise la connexion ChatGPT » | la synchronisation tient le verrou du magasin : réessayez dans quelques minutes |
+| Une erreur du fournisseur (401, 402, 429, jeton expiré) | le message se termine par « Lancez le diagnostic : `python3 scripts/arc_llm.py check --probe` », ou bouton **Tester la connexion** sous la zone de saisie (`POST /api/chat/llm-check`, mêmes garde-fous que les autres POST : `X-ARC-Chat`, identité) ; [Dépannage — La connexion IA](../troubleshooting.md#la-connexion-ia) |

@@ -28,14 +28,14 @@ Claude (Pro/Max) ou ChatGPT (Codex).
     Cette page (et `/garmin-daily-sync`) suppose la source Garmin par défaut —
     rien n'y change avec `[data].source = "intervals"` (#68) sinon les outils
     MCP appelés en coulisses (voir [Configuration Intervals.icu](intervals-setup.md)
-    et la table de correspondance dans `AGENTS.md`) : machine « coach »,
+    et la table de correspondance dans `skills/data-source-mapping/SKILL.md`) : machine « coach »,
     cron/launchd, notification push et Remote Control fonctionnent à
     l'identique.
 
 ## Ce qui n'est pas possible (et pourquoi)
 
 !!! warning "Pas de « front » mobile maison"
-    Une appli ou un bot (Telegram, PWA, Agent SDK…) qui appellerait le modèle **ne peut
+    Une appli ou un bot (Telegram, PWA, Agent SDK…) qui appellerait lui-même le modèle **ne peut
     pas** utiliser votre abonnement. Depuis avril 2026, Anthropic bloque l'authentification
     par abonnement pour tout outil tiers (OpenCode a dû retirer cette possibilité), et la
     connexion « Sign in with ChatGPT » d'OpenAI est réservée à Codex CLI/App. Un front
@@ -48,6 +48,11 @@ Claude (Pro/Max) ou ChatGPT (Codex).
     [bot Telegram](telegram.md) (#174) répond en un geste à la notification — « séance faite »,
     RPE, douleur — par de simples écritures déterministes dans votre workspace : aucune clé
     d'API, aucun coût. Seule sa conversation libre (opt-in) passe par le chat facturé.
+
+    Seconde exception, **expérimentale** : ce n'est pas un bot qui appelle le modèle, mais une
+    vraie session Claude Code (donc votre abonnement) à laquelle le plugin officiel *Channels*
+    relaie vos messages Telegram. Elle demande un second bot et un terminal multiplexé sur la
+    machine coach : voir le [niveau 3 de la page Telegram](telegram.md#niveau-3-conversation-sur-abonnement-claude-code-channels-experimental).
 
 La seule voie qui préserve l'abonnement : utiliser les **surfaces distantes officielles**
 des éditeurs, en gardant une **machine « coach »** où vivent le workspace (`activities/`,
@@ -220,7 +225,7 @@ Deux modes de déclenchement, choisis par `[sync].mode` dans `config/workspace.u
 | Mode | Déclenchement | Pour qui |
 |---|---|---|
 | `schedule` (défaut) | Le LLM tourne aux heures fixes de `[sync].times` (`07:15`, `14:15`), qu'il y ait du neuf ou non. | Intervals.icu, ou un rythme très régulier. |
-| `watch` | `scripts/garmin_watch.py` interroge Garmin toutes les `watch_interval_min` minutes **sans LLM** et ne lance la synchronisation que si une séance ou le sommeil du jour manque dans le workspace. | Garmin : réveils tardifs le week-end, séances du soir, voyages et fuseaux horaires. |
+| `watch` | `scripts/watch.py` interroge Garmin ou COROS toutes les `watch_interval_min` minutes **sans LLM** et ne lance la synchronisation que si une séance ou le sommeil du jour manque dans le workspace. | Garmin, COROS : réveils tardifs le week-end, séances du soir, voyages et fuseaux horaires. |
 
 Testez sans attendre :
 
@@ -268,9 +273,18 @@ mode = "watch"
 | Séance que l'agent n'arrive pas à persister | Abandonnée après 2 runs sans effet (journalisé), jamais de boucle. |
 | Watcher muet (cron arrêté, python introuvable) | `fallback_times` (`21:30`) : un run complet si aucun daily-sync n'a eu lieu dans la journée (watcher, session mobile ou lancement manuel : `logs/sync-<jour>.log`) ; `coach_doctor.py` passe en ⚠ après 3 intervalles sans passage. |
 
+**Avec une montre COROS** (`[data].source = "coros"`, #168), même boucle par le relais du projet
+(`scripts/arc_coros_mcp.py`, jetons de `arc_coros_auth.py`, lecture seule) — rien d'autre à
+installer. Le MCP COROS ne donne pas l'heure du dernier envoi de la montre : chaque passage lit les
+séances des `lookback_days` derniers jours (`querySportRecords`, un appel) et, tant que le fichier
+santé du jour manque, le sommeil du jour (`querySleepOverview` ; `Sleep Score: 0` = nuit pas encore
+calculée, on attend). Une séance COROS se déclenche en `activity:c<LabelId>` ; `settle_min` part de la
+première détection. Connexion refusée : pas de LLM, journal « connexion COROS refusée — python3
+scripts/arc_coros_auth.py login ».
+
 ```bash
-scripts/garmin_watch.py --dry-run   # décide et affiche, ne lance rien
-scripts/garmin_watch.py --status    # dernier passage, runs du jour, déclencheurs en attente
+scripts/watch.py --dry-run   # décide et affiche, ne lance rien
+scripts/watch.py --status    # dernier passage, runs du jour, déclencheurs en attente
 tail logs/watch.log                 # événements seulement (nouveautés, runs, erreurs)
 ```
 
@@ -284,6 +298,22 @@ HRV : 62 ms — équilibré (baseline 58-66)
 Readiness : 74
 Alerte : aucune
 ```
+
+**Pic de charge d'une séance (#338).** Quand une séance de course nouvellement synchronisée
+dépasse de plus de 10 % la plus longue sortie running/trail des 30 jours précédents
+([R8](guardrails.md#r8-pic-de-charge)), un segment s'ajoute à la ligne `Alerte :` — par exemple
+`Alerte : Pic de charge : 16 km = 1,45 × la plus longue sortie des 30 j (11 km le 25/10)`.
+Aucune ligne de plus, rien d'écrit.
+
+**Verdict et séance du jour.** Quand une séance est prévue aujourd'hui, la ligne `Readiness :`
+se termine par ce que le verdict en fait — par exemple
+`Readiness : 33/100 — verdict orange → Renfo B — force de base (RPE 7) allégée`
+([consigne du jour](guardrails.md#le-verdict-du-matin-applique-a-la-seance-prevue)).
+
+**Dérive de charge de la semaine.** Quand une séance de course nouvellement synchronisée porte
+la semaine au-delà du plan ou des trois semaines précédentes
+([dérive de charge](guardrails.md#la-derive-de-charge-realisee)), un segment s'ajoute à la ligne
+`Alerte :` — par exemple `Alerte : Dérive de charge : 34,9 km cette semaine pour 17 km prévus (× 2,05)`.
 
 **Variante `Pourquoi :` (#56).** Quand une `decision` (garde-fou, bilan
 matinal rouge…) est active pour aujourd'hui ou demain, la 5<sup>e</sup> ligne
@@ -321,9 +351,27 @@ Pour utiliser Codex à la place de Claude Code : `runner = "codex"` dans
 
 ```bash
 scripts/coach-remote.sh status    # état + dernière URL de session
+scripts/coach-remote.sh url       # dernière URL de session seule
 scripts/coach-remote.sh restart
 scripts/coach-remote.sh uninstall
 ```
+
+**Rotation du journal.** `claude remote-control` écrit en continu dans
+`logs/remote-control.log` (redessins d'écran, reconnexions : plusieurs centaines de Mo
+en quelques semaines). `scripts/coach-remote.sh rotate-log` fait tourner ce journal
+au-delà de 10 Mo par copie puis troncature — le service garde son fichier ouvert et
+n'est pas redémarré. Trois générations sont gardées : `remote-control.log.1` (en
+clair, `url`/`status` y cherchent l'URL si le journal courant n'en a plus),
+`.2.gz`, `.3.gz`. L'installation la planifie toute seule, chaque heure :
+
+- **Linux (systemd) et screen/tmux** : une ligne de crontab marquée
+  `# ai-running-coach logrotate`. Une ligne déjà posée à la main avec ce marqueur
+  (logrotate) est remplacée, jamais doublée ; sans `crontab`, la rotation n'a lieu
+  qu'au (re)démarrage du service.
+- **macOS** : un second LaunchAgent, `com.ai-running-coach.remote-logrotate`.
+
+La rotation est aussi faite à chaque démarrage du service ; `uninstall` retire la
+ligne de crontab ou le LaunchAgent.
 
 Exemples depuis le téléphone : *« Résume ma semaine »*, *« Analyse ma sortie de ce midi »*,
 *« Décale la séance de jeudi à vendredi et mets-la dans Garmin »*, `/garmin-daily-sync`
@@ -335,17 +383,25 @@ juste après une sortie ([saisie libre](skills/log.md), #67).
     les outils Garmin d'écriture (`schedule_workouts`, `upload_course`…) restent confirmés
     depuis le téléphone. Modifiez avec `--permission-mode` si besoin.
 
-!!! warning "Envoyer des photos de chaussures depuis le téléphone : à valider"
+!!! warning "Envoyer des photos de chaussures depuis Remote Control : à valider"
     L'[inspection photo des chaussures](skills/gear-inspection.md) suppose que vous envoyiez
-    des photos au coach. **Ce parcours n'est pas validé** : nous n'avons pas vérifié que
+    des photos au coach. **Par le chat web du tableau de bord, c'est possible** : le bouton 📎 (ou un
+    glisser-déposer) dépose la photo dans `gear/photos/` (JPEG, PNG ou WebP ; voir
+    [Pièces jointes](dashboard/chat.md#pieces-jointes)), puis `/inspection` la retrouve.
+    **Par Remote Control, ce parcours n'est pas validé** : nous n'avons pas vérifié que
     Remote Control transmette des images à la session, ni que le coach puisse les enregistrer
-    dans `gear/photos/` du workspace. En attendant, faites l'inspection depuis une session
-    locale (IDE ou terminal) où l'image peut être jointe, ou décrivez l'usure par écrit
-    (le coach le dit alors, et ne cite aucune photo). Contournement (non testé sur téléphone) : copiez les photos
+    dans `gear/photos/` du workspace. Depuis Remote Control, faites l'inspection depuis une session
+    locale (IDE ou terminal) où l'image peut être jointe, passez par le chat web, ou décrivez l'usure par écrit
+    (le coach le dit alors, et ne cite aucune photo). Autre contournement (non testé sur téléphone) : copiez les photos
     dans `gear/photos/` du workspace du serveur (synchronisation de fichiers du téléphone,
     `scp`… ; JPEG, PNG ou WebP — exportez les HEIC d'iPhone en JPEG), puis lancez `/inspection` depuis le téléphone : le coach les retrouve dans cette
     boîte de dépôt. Voir [Faire inspecter une paire](skills/inspection.md). Cette note sera
-    levée une fois le parcours testé sur un vrai téléphone.
+    levée pour Remote Control une fois le parcours testé sur un vrai téléphone.
+
+!!! note "Remote Control et mode famille"
+    Remote Control exige une connexion claude.ai personnelle et refuse la clé API : il ne fait pas
+    partie du [mode famille](family.md), où chaque membre dialogue avec son coach par le chat web du
+    tableau de bord.
 
 ### 6. Voir ce que le coach a stocké
 
@@ -365,6 +421,11 @@ consultez-le par un tunnel SSH : voir [Machine coach & mode headless](dashboard/
 
 ## Synchronisation sur OpenRouter (ou toute API compatible OpenAI)
 
+!!! tip "Pas de clé à copier"
+    `./install.sh --llm openrouter --connect` ouvre le navigateur et écrit la clé dans `llm.env` à
+    votre place ; sur une machine sans navigateur : `python3 scripts/arc_llm.py connect openrouter --headless`.
+    Quelle IA choisir : [Choisir son IA](choisir-son-ia.md).
+
 Sans abonnement Claude, ou pour ne payer que ce que la synchronisation consomme, le cron
 peut tourner sur une API : `scripts/daily-sync.sh` a un troisième exécuteur, `opencode`
 ([OpenCode](https://opencode.ai/docs/cli), `opencode run` en mode headless). Le mode
@@ -374,9 +435,17 @@ peut tourner sur une API : `scripts/daily-sync.sh` a un troisième exécuteur, `
 ./install.sh --llm openrouter                  # chat ET sync sur OpenRouter
 ./install.sh --llm openrouter --model mistralai/mistral-small
 ./install.sh --llm openai --model gpt-4.1-mini --base-url https://api.exemple.org/v1
-./install.sh --llm anthropic                   # chat Sonnet 5.5, sync Haiku 4.5, clé API Anthropic
+./install.sh --llm anthropic                   # chat Sonnet 5.5, sync Haiku 5.5, clé API Anthropic
 ./install.sh --sync-budget 0.5                 # plafond quotidien (EUR) de la synchronisation
 ```
+
+Pour changer la synchronisation **seule**, sans toucher au chat ni relancer l'installation :
+
+```bash
+python3 scripts/arc_llm.py sync anthropic      # ou openrouter, openai --model …, claude-subscription
+```
+
+Voir [Changer l'IA de la synchronisation](choisir-son-ia.md#changer-lia-de-la-synchronisation).
 
 `--llm` écrit à la fois `[chat]` et `[sync]` de `config/workspace.user.toml`
 (voir [Configuration](configuration.md#le-chat-avec-le-coach-chat)). Une valeur déjà
@@ -387,6 +456,52 @@ du cron : `daily-sync.sh` relit le runner à chaque exécution.
 `--llm anthropic` garde le runner `claude` mais bascule la synchronisation de l'**abonnement**
 vers la **clé API facturée au token** : l'installation l'affiche (« abonnement → clé API
 facturée au token ») et `[sync].daily_budget_eur` plafonne la dépense.
+
+### Synchronisation sur l'essai gratuit
+
+`./install.sh --llm openrouter-free` met la synchronisation sur un modèle `:free` d'OpenRouter (0 €, mais
+**50 requêtes par jour sans achat de crédits**, 1 000 après 10 $). Les heures fixes pourraient suffire à
+l'épuiser : l'installation passe donc `[sync].mode` à `"watch"` (le modèle ne travaille que s'il y a du
+neuf) **uniquement si vous ne l'avez pas déjà posé** — une valeur existante n'est jamais écrasée —, et
+seulement avec `[data].source = "garmin"` (le mode `watch` n'existe que pour Garmin). Un quota ou une limite
+atteint donne une notification distincte (voir [Dépannage](troubleshooting.md#synchronisation-sur-une-api-openrouter-anthropic)),
+et le passage suivant réessaie. Les modèles gratuits peuvent conserver les prompts : [confidentialité](choisir-son-ia.md#essai-gratuit).
+
+Si `[sync].mode` n'était pas posé, l'installation l'écrit (`"watch"`) et **réinstalle le planificateur** s'il
+existe déjà (cron/launchd : c'est lui, pas `daily-sync.sh`, qui change). En changeant ensuite de fournisseur
+(`--llm openrouter`…), le mode reste `"watch"` — l'installation le rappelle ; mettez `mode = "schedule"` dans
+`config/workspace.user.toml` pour revenir aux heures fixes.
+
+### Synchronisation sur un abonnement ChatGPT ou Copilot
+
+Avec `./install.sh --llm chatgpt --sync-subscription` (ou `copilot`), ou sur une installation neuve, la
+synchronisation passe aussi sur votre abonnement, via le runner `opencode` : pas de clé, pas de facturation au jeton. La connexion vit dans un magasin OpenCode dédié au coach
+(`[sync].opencode_data_dir`, voir [Configuration](configuration.md#chat-et-sync-sur-un-abonnement-chatgpt-ou-copilot)) ;
+`python3 scripts/arc_llm.py login chatgpt|copilot` la crée, une fois, dans un terminal.
+
+- **Jamais de connexion en headless** : `daily-sync.sh` n'ouvre aucun navigateur et ne lance aucun `login`.
+  Jeton absent ou refusé : notification « 🔑 Sync … reconnectez ChatGPT » avec la commande à lancer.
+- **Pas de plafond en euros** : le coût rapporté est ignoré (`[sync].daily_budget_eur` ne s'applique pas).
+  Les limites de votre forfait s'appliquent, et chaque synchronisation les consomme. Forfait insuffisant
+  (`usage_not_included`, offre ChatGPT Free) ou limites atteintes : notifications dédiées ; le passage suivant
+  réessaie.
+- **Verrou** : une synchronisation ChatGPT attend (5 minutes au plus) que le chat n'utilise plus la
+  connexion (le chat tient le verrou pendant tout son tour, attentes d'approbation comprises), et le chat
+  attend la synchronisation jusqu'à 2 minutes, pour que deux processus ne rafraîchissent jamais le jeton en même temps.
+  Si le chat l'occupe trop longtemps, le passage est reporté (notification « ⏳ Sync reportée », une par jour
+  au plus), sans échec dans la vue « Synchro ».
+- **Choix explicite** : `--llm chatgpt|copilot` règle le chat ; la synchronisation ne passe sur l'abonnement
+  que sur une installation neuve (aucune installation antérieure) ou avec `--sync-subscription` (voir [Choisir son IA](choisir-son-ia.md#chatgpt-plus-ou-pro)).
+- **Usage planifié d'un forfait grand public** : aucune déclaration officielle n'a été trouvée sur ce point
+  (OpenAI autorise les applications open source locales ; GitHub soutient OpenCode). Vérifiez les conditions du
+  fournisseur ; la synchronisation peut rester sur une autre IA pendant que le chat utilise votre forfait.
+
+**Synchronisation manuelle sur l'abonnement.** Si la synchronisation automatique n'est pas sur l'abonnement,
+une exécution lancée À LA MAIN peut l'utiliser pour cette fois : `ARC_SYNC_USE_CHAT_PROVIDER=1 scripts/daily-sync.sh`
+(c'est ce que fait « Synchroniser maintenant » de l'application macOS quand la case « Synchroniser aussi avec
+mon forfait » est décochée). Elle reprend l'abonnement du chat (`[chat].opencode_data_dir` et modèle du chat), son
+modèle de synchronisation du catalogue, son magasin et son verrou ; rien n'est écrit dans la configuration. Cron,
+launchd et le mode `watch` ne posent jamais cette variable.
 
 ### Limites du runner `opencode`
 
@@ -430,7 +545,7 @@ et ne la donne **qu'au process du runner** ; le service du chat la reçoit par
 | | OpenRouter | API Anthropic |
 |---|---|---|
 | Chat | `openrouter/deepseek/deepseek-v4.1-flash` | `claude-sonnet-5-5` |
-| Synchronisation | `openrouter/deepseek/deepseek-v4.1-flash` | `claude-haiku-4-5` |
+| Synchronisation | `openrouter/deepseek/deepseek-v4.1-flash` | `claude-haiku-5-5` |
 
 La synchronisation est répétitive et très cadrée (récupérer les dates manquantes, écrire
 les fichiers au contrat, produire le bloc `resume`) : un modèle léger suffit, et
@@ -500,5 +615,6 @@ datacenter (à valider une fois). C'est pourquoi la machine coach reste le choix
 | `❌ Sync Garmin échouée` | Voir `logs/sync-YYYY-MM-DD.log`. Cause fréquente : tokens Garmin expirés → `uv run garmin-mcp-auth`. |
 | Pas de notification | `scripts/arc_notify.py send "test"` ; vérifiez `provider`, `ntfy_topic`, le token (serveur `deny-all`) et l'abonnement au sujet dans l'appli. |
 | Sur Linux, le service meurt à la déconnexion SSH | `loginctl enable-linger $USER` (fait par `install`). |
+| `🔑 … reconnectez ChatGPT/GitHub Copilot`, `🔑 … forfait … insuffisant`, `⏳ … limites du forfait … atteintes`, `⏳ … reportée` | Sync sur un abonnement : voir [ci-dessus](#synchronisation-sur-un-abonnement-chatgpt-ou-copilot). |
 | `🔑 … clé … refusée`, `💳 … crédits … épuisés`, `💸 … budget atteint` | Sync sur une API : voir [Synchronisation sur OpenRouter](#synchronisation-sur-openrouter-ou-toute-api-compatible-openai) et le [dépannage](troubleshooting.md#synchronisation-sur-une-api-openrouter-anthropic). |
 | Le portable et la machine coach ont chacun un workspace | Gardez une seule source de vérité (la machine coach) et travaillez dessus en Remote-SSH ; sinon synchronisez les dossiers avec `rsync`. |

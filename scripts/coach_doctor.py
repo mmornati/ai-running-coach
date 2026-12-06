@@ -12,6 +12,8 @@ intervals.icu (`intervals_mcp_pin`, #165), et — chat avec
 le coach / sync sur une API — cohérence runner/backend/modèle/clé (`llm_config`),
 service du chat (`chat_service`), présence d'OpenCode (`opencode_cli`), bot Telegram
 (`telegram` : liste blanche, jeton hors dépôt en mode 600, service vivant — jamais le jeton affiché),
+conversation Telegram par abonnement (`telegram_chat`, expérimental : prérequis, plugin Channels, politique
+`allowlist`, bot distinct de `telegram`, session active — jamais un jeton affiché),
 connexion Strava (`strava_connection`, #164), pesées Garmin (`weight_sync`, #222) et santé Open Wearables
 (`openwearables`, #220 : configuration et clé d'API en mode 600 — valeur jamais affichée ; joignabilité
 testée AUTOMATIQUEMENT quand `[health].source = "openwearables"` et que la configuration est complète —
@@ -25,7 +27,17 @@ Usage :
     scripts/coach_doctor.py --tokens-dir DIR                  # override des tokens Garmin
     scripts/coach_doctor.py --check garmin_token              # une seule vérification (#32)
     scripts/coach_doctor.py --probe-mcp     # handshake MCP réel — CONTACTE Garmin Connect
+    scripts/coach_doctor.py --probe-llm     # connexion IA : appel réseau minimal vers le fournisseur (#268)
     scripts/coach_doctor.py --no-probe-ow   # Open Wearables : configuration seule, aucun appel réseau
+    scripts/coach_doctor.py --family PATH   # registre du mode famille (ou ARC_FAMILY — voir ci-dessous)
+
+MODE FAMILLE (#127, docs/family.md) — quand un registre `family.toml` est donné EXPLICITEMENT (`--family` ou
+`ARC_FAMILY`), quatre vérifications SUPPLÉMENTAIRES sont ajoutées à la fin (jamais sans registre explicite, jamais
+avec `--check`, jamais quand `ARC_LOCK_WORKSPACE=1` : un doctor lancé depuis le chat d'un membre ne doit pas
+décrire les autres membres) :
+`family_registry` (registre valide, `error` sinon), `family_tokens` (deux membres `garmin` qui partagent le
+même dossier de jetons → `warning`), `family_ntfy` (même topic ntfy → `warning`) et `family_sync` (membre sans
+synchronisation planifiée détectée → `info`). Schéma JSON inchangé : seules des entrées `checks` s'ajoutent.
 
 Aucun champ de ce script n'affiche jamais le CONTENU d'un token — seuls des
 métadonnées (chemins, dates d'échéance, nombre de jours restants) apparaissent
@@ -51,7 +63,8 @@ avant expiration des tokens, qui appelle ce script avec `--json`, éventuellemen
                 | "daily_sync_scheduled" | "ntfy_configured" | "gear_sync"
                 | "gear_history" | "fit_reader" | "intervals_mcp_pin" | "llm_config"
                 | "chat_service" | "opencode_cli" | "strava_connection" | "telegram"
-                | "weight_sync" | "openwearables",
+                | "telegram_chat"
+                | "weight_sync" | "openwearables" | "coros_connection",
           "status": "ok" | "warning" | "error" | "info",
           "message": "<texte français>",
           "fix": "<commande de correction>" | null
@@ -126,6 +139,7 @@ Bibliothèque standard uniquement (voir CONTRIBUTING.md).
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import platform
@@ -146,6 +160,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import arc_credentials  # noqa: E402
 import arc_index  # noqa: E402
 import arc_legacy as L  # noqa: E402
 from coach_config import ConfigError, read_toml  # noqa: E402
@@ -171,6 +186,90 @@ MCP_PROBE_TIMEOUT_S = float(os.environ.get("ARC_MCP_PROBE_TIMEOUT_S", "10"))
 
 CRON_MARKER = "# ai-running-coach daily-sync"
 LAUNCHD_PLIST_REL = "Library/LaunchAgents/com.ai-running-coach.daily-sync.plist"
+# Plusieurs workspaces sous le même utilisateur (#127) : le label launchd historique OU un label suffixé
+# `com.ai-running-coach.daily-sync.<nom>-<somme>`, le marqueur cron historique OU `… daily-sync [<id>]`.
+# L'appartenance à CE workspace se lit à son ARC_WORKSPACE.
+LAUNCHD_PLIST_GLOB = "com.ai-running-coach.daily-sync*.plist"
+_ARC_WORKSPACE_RE = re.compile(r'ARC_WORKSPACE="([^"]*)"')
+_PLIST_WORKSPACE_RE = re.compile(r"<key>ARC_WORKSPACE</key>\s*<string>([^<]*)</string>")
+
+
+def _plist_workspace(text: str) -> str:
+    """ARC_WORKSPACE d'un plist, désérialisé du XML (install.sh écrit `&amp;`, `&lt;`, `&gt;`)."""
+    match = _PLIST_WORKSPACE_RE.search(text)
+    return html.unescape(match.group(1)) if match else ""
+
+
+def _same_workspace(declared: str, workspace: Optional[Path]) -> bool:
+    """`declared` (ARC_WORKSPACE d'une ligne cron / d'un plist) désigne-t-il `workspace` ?
+
+    Oui sans workspace à comparer ou sans valeur déclarée (très anciennes installations). Un dossier déclaré
+    qui n'existe plus n'est PAS le sien (planification orpheline, voir `_is_orphan_declared`) : B ne serait
+    pas planifié parce que la seule ligne vise un dossier supprimé. Un AUTRE dossier existant non plus :
+    planifier A ne dit rien de B."""
+    if workspace is None or not declared:
+        return True
+    try:
+        theirs = Path(declared).expanduser()
+        if not theirs.is_dir():
+            return False
+        return theirs.resolve() == Path(workspace).resolve()
+    except OSError:
+        return declared == str(workspace)
+
+
+def _is_orphan_declared(declared: str) -> bool:
+    """Le dossier déclaré par une planification a-t-il disparu ? (même repère que `workspace_claim` de
+    install.sh : dossier absent, qu'il ait été supprimé, déplacé ou que son volume soit démonté)."""
+    return bool(declared) and not Path(declared).expanduser().is_dir()
+
+
+def _orphan_schedules(home: Path, crontab: str) -> list:
+    """Planifications daily-sync (plists, lignes cron) dont l'ARC_WORKSPACE n'existe plus."""
+    found = []
+    agents = home / "Library" / "LaunchAgents"
+    if agents.is_dir():
+        for plist in sorted(agents.glob(LAUNCHD_PLIST_GLOB)):
+            declared = _plist_workspace(plist.read_text(encoding="utf-8", errors="replace"))
+            if declared and _is_orphan_declared(declared):
+                found.append(declared)
+    for line in crontab.splitlines():
+        match = _ARC_WORKSPACE_RE.search(line) if CRON_MARKER in line else None
+        if match and _is_orphan_declared(match.group(1)):
+            found.append(match.group(1))
+    return found
+
+
+def _orphan_info(check_id: str, orphans: list) -> dict:
+    return build_check(
+        check_id, "info",
+        f"Planification orpheline : daily-sync vise un dossier introuvable ({', '.join(sorted(set(orphans)))}) — "
+        "aucune planification pour ce workspace.",
+        fix="./install.sh --daily-sync",
+    )
+
+
+def _own_plists(home: Path, workspace: Optional[Path]) -> list:
+    """Plists daily-sync (label historique ou suffixé) de CE workspace."""
+    found = []
+    for plist in sorted((home / "Library" / "LaunchAgents").glob(LAUNCHD_PLIST_GLOB)):
+        if not plist.is_file():
+            continue
+        if _same_workspace(_plist_workspace(plist.read_text(encoding="utf-8", errors="replace")), workspace):
+            found.append(plist)
+    return found
+
+
+def _own_cron_lines(crontab: str, workspace: Optional[Path]) -> list:
+    """Lignes cron daily-sync (marqueur historique ou suffixé) de CE workspace — mêmes règles que `_own_plists`."""
+    ours = []
+    for line in crontab.splitlines():
+        if CRON_MARKER not in line:
+            continue
+        match = _ARC_WORKSPACE_RE.search(line)
+        if _same_workspace(match.group(1) if match else "", workspace):
+            ours.append(line)
+    return ours
 
 # Pin du serveur garmin-mcp : DOIT rester identique à `GARMIN_MCP_REF` dans install.sh (et à l'ARG
 # de deploy/chat/Dockerfile) — tests/lint/test_data_source_parity.py le vérifie.
@@ -205,8 +304,8 @@ CHECK_IDS = (
     "garmin_token", "garmin_token_perms", "garmin_mcp", "garmin_mcp_pin", "config_files", "athlete_profile",
     "index_freshness", "out_of_contract", "daily_sync_scheduled", "ntfy_configured",
     "gear_sync", "gear_history", "fit_reader", "intervals_mcp_pin",
-    "llm_config", "chat_service", "opencode_cli", "strava_connection", "telegram", "weight_sync",
-    "openwearables",
+    "llm_config", "chat_service", "opencode_cli", "strava_connection", "telegram", "telegram_chat", "weight_sync",
+    "openwearables", "coros_connection",
 )
 
 CHAT_SYSTEMD_UNIT_REL = ".config/systemd/user/ai-running-coach-chat.service"
@@ -324,6 +423,24 @@ def check_garmin_token(now: datetime, tokens_dir: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _extra_bin_dirs() -> list:
+    """Répertoires usuels que `scripts/daily-sync.sh` ajoute au PATH (mêmes emplacements ; `daily-sync.sh`
+    les met EN TÊTE, le doctor les cherche APRÈS le PATH courant) : un `ssh hôte commande` non interactif
+    n'a pas `~/.local/bin`, alors que la synchronisation, elle, trouve `garmin-mcp`."""
+    home = Path.home()
+    app = home / "Library/Application Support/AI Running Coach"
+    return [str(home / ".local/bin"), str(home / ".opencode/bin"), str(home / ".claude/bin"),
+            str(app / "node-runtime/bin"), str(app / "npm-tools/bin"),
+            str(home / ".cargo/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+
+
+def _which_with_extra(command: str) -> Optional[str]:
+    """`shutil.which` sur le PATH courant PUIS sur les répertoires de `_extra_bin_dirs()`.
+    Les entrées vides du PATH sont écartées (une entrée vide = dossier courant pour `shutil.which`)."""
+    dirs = [d for d in os.environ.get("PATH", os.defpath).split(os.pathsep) if d] + _extra_bin_dirs()
+    return shutil.which(command, path=os.pathsep.join(dirs))
+
+
 def _resolve_mcp_server(workspace: Path) -> dict:
     """Lit `.mcp.json` du workspace avec des garde-fous : un fichier écrit à
     la main (ou par un scénario de test) peut avoir `mcpServers` en liste,
@@ -383,7 +500,7 @@ def check_garmin_mcp_presence(workspace: Path) -> dict:
     """
     check_id = "garmin_mcp"
     server = _resolve_mcp_server(workspace)
-    command_path = shutil.which(server["command"])
+    command_path = _which_with_extra(server["command"])
     if not command_path or not os.access(command_path, os.X_OK):
         return build_check(
             check_id, "error",
@@ -583,7 +700,7 @@ def probe_garmin_mcp(workspace: Path) -> dict:
     """
     check_id = "garmin_mcp"
     server = _resolve_mcp_server(workspace)
-    command_path = shutil.which(server["command"])
+    command_path = _which_with_extra(server["command"])
     if not command_path or not os.access(command_path, os.X_OK):
         return build_check(
             check_id, "error",
@@ -833,7 +950,8 @@ def _uname() -> str:
     return platform.system()
 
 
-WATCH_SCRIPT = "garmin_watch.py"
+# `garmin_watch.py` : ancien nom, encore présent dans les tâches posées avant le renommage.
+WATCH_SCRIPTS = ("watch.py", "garmin_watch.py")
 WATCH_STATE_REL = "logs/.watch-state.json"
 
 
@@ -853,16 +971,16 @@ def check_watch_heartbeat(check_id: str, workspace: Path, config: dict, now: dat
         last = datetime.fromisoformat(state["last_check"])
     except (OSError, ValueError, KeyError, TypeError):
         return build_check(
-            check_id, "warning", f"Surveillance Garmin installée ({installed}) mais jamais exécutée.",
-            fix="python3 scripts/garmin_watch.py --dry-run",
+            check_id, "warning", f"Surveillance installée ({installed}) mais jamais exécutée.",
+            fix="python3 scripts/watch.py --dry-run",
         )
     reference = now.astimezone().replace(tzinfo=None) if now.tzinfo else now
     age_min = (reference - last).total_seconds() / 60
     if age_min > 3 * interval:
         return build_check(
             check_id, "warning",
-            f"Surveillance Garmin silencieuse depuis {age_min:.0f} min (intervalle {interval} min).",
-            fix="python3 scripts/garmin_watch.py --dry-run ; voir logs/watch.log",
+            f"Surveillance silencieuse depuis {age_min:.0f} min (intervalle {interval} min).",
+            fix="python3 scripts/watch.py --dry-run ; voir logs/watch.log",
         )
     runs = state.get("runs") or {}
     today = reference.date().isoformat()
@@ -883,11 +1001,15 @@ def check_daily_sync(home: Path, workspace: Path | None = None, config: dict | N
     check_id = "daily_sync_scheduled"
     now = now or datetime.now()
     if _uname() == "Darwin":
-        plist = home / LAUNCHD_PLIST_REL
-        if plist.is_file():
-            if workspace is not None and WATCH_SCRIPT in plist.read_text(encoding="utf-8", errors="replace"):
+        own = _own_plists(home, workspace)
+        if own:
+            plist = own[0]
+            if workspace is not None and any(s in plist.read_text(encoding="utf-8", errors="replace") for s in WATCH_SCRIPTS):
                 return check_watch_heartbeat(check_id, workspace, config or {}, now, "LaunchAgent")
             return build_check(check_id, "ok", f"LaunchAgent daily-sync installé ({plist}).", fix=None)
+        orphans = _orphan_schedules(home, "")
+        if orphans:
+            return _orphan_info(check_id, orphans)
         return build_check(
             check_id, "info", "Aucun LaunchAgent daily-sync — synchronisation Garmin manuelle uniquement.",
             fix="./install.sh --daily-sync",
@@ -899,11 +1021,14 @@ def check_daily_sync(home: Path, workspace: Path | None = None, config: dict | N
             check_id, "info", "crontab injoignable — synchronisation Garmin manuelle uniquement.",
             fix="./install.sh --daily-sync",
         )
-    if out.returncode == 0 and CRON_MARKER in out.stdout:
-        ours = [line for line in out.stdout.splitlines() if CRON_MARKER in line]
-        if workspace is not None and any(WATCH_SCRIPT in line for line in ours):
+    ours = _own_cron_lines(out.stdout, workspace) if out.returncode == 0 else []
+    if ours:
+        if workspace is not None and any(s in line for line in ours for s in WATCH_SCRIPTS):
             return check_watch_heartbeat(check_id, workspace, config or {}, now, "cron")
         return build_check(check_id, "ok", "Tâche cron daily-sync présente.", fix=None)
+    orphans = _orphan_schedules(home, out.stdout) if out.returncode == 0 else []
+    if orphans:
+        return _orphan_info(check_id, orphans)
     return build_check(
         check_id, "info", "Aucune tâche cron daily-sync — synchronisation Garmin manuelle uniquement.",
         fix="./install.sh --daily-sync",
@@ -951,6 +1076,8 @@ def check_ntfy(config: dict) -> dict:
 # Outil `uv` dont l'interpréteur lit les FIT pour `skills/fit-download` (`--json`),
 # par source — le même que celui dans lequel `download_fit.py` se relance.
 FIT_READER_TOOLS = {"garmin": "garmin-mcp", "intervals": "intervals-icu-mcp"}
+# Source COROS (#168) : lecteur de FIT dédié (install.sh, `COROS_FIT_READER_DIR`).
+COROS_FIT_READER_REL = ".local/share/ai-running-coach/fit-reader/bin/python3"
 
 
 def _tool_python(tool: str, home: Path) -> Optional[Path]:
@@ -983,9 +1110,16 @@ def check_fit_reader(config: dict, home: Path) -> dict:
             "`download_fit.py --source strava` (stdlib), aucun lecteur `fitparse` requis.",
             fix=None,
         )
-    tool = FIT_READER_TOOLS.get(source, FIT_READER_TOOLS["garmin"])
-    fix = f"./install.sh --source {source}" if source in FIT_READER_TOOLS else "./install.sh"
-    python = _tool_python(tool, home)
+    if source == "coros":
+        # COROS (#168) : environnement dédié créé par `./install.sh --source coros`.
+        tool = "fit-reader"
+        fix = "./install.sh --source coros"
+        candidate = home / COROS_FIT_READER_REL
+        python = candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
+    else:
+        tool = FIT_READER_TOOLS.get(source, FIT_READER_TOOLS["garmin"])
+        fix = f"./install.sh --source {source}" if source in FIT_READER_TOOLS else "./install.sh"
+        python = _tool_python(tool, home)
     if python is None:
         return build_check(
             check_id, "warning",
@@ -1081,6 +1215,96 @@ def check_strava_connection(workspace: Path, config: dict, home: Path) -> dict:
     return build_check(check_id, "ok",
                        "Strava : Node.js, wrapper, serveur MCP et jetons présents (valeurs non affichées ; la validité "
                        "réelle du jeton n'est testée par aucun appel réseau ici).", fix=None)
+
+# ---------------------------------------------------------------------------
+# coros_connection (montre COROS, `[coros].mcp = "relay"`)
+# ---------------------------------------------------------------------------
+
+COROS_TOKEN_DIR_REL = ".config/ai-running-coach/coros"
+COROS_LOGIN_FIX = "python3 scripts/arc_coros_auth.py login"
+
+
+def _coros_token_dir(home: Path) -> Path:
+    custom = os.environ.get("ARC_COROS_DIR", "").strip()
+    return Path(custom).expanduser() if custom else home / COROS_TOKEN_DIR_REL
+
+
+def check_coros_connection(workspace: Path, config: dict, home: Path, now: datetime, probe: bool = False) -> dict:
+    """`[coros].mcp = "relay"` (`./install.sh --coros`) : relais `scripts/arc_coros_mcp.py` déclaré
+    dans `.mcp.json`, pas masqué par une entrée `coros` ajoutée à la main dans Claude Code (portée
+    locale, prioritaire), jetons du projet présents avec un jeton de rafraîchissement, droits 700/600.
+    STATIQUE : lit l'existence des clés et l'échéance, JAMAIS la valeur d'un jeton ; un jeton d'accès
+    expiré n'est pas une panne (le relais le renouvelle). `probe` (`--probe-mcp`) : appel réel du MCP
+    COROS par `arc_coros_auth.py verify`. Sans relais : `info`."""
+    check_id = "coros_connection"
+    source = (config.get("data") or {}).get("source", "garmin")
+    if str((config.get("coros") or {}).get("mcp", "off")).strip() != "relay":
+        if source == "coros":
+            # Source COROS (#168) : le relais est la source de données — sans lui, aucune lecture.
+            return build_check(check_id, "error",
+                               "[data].source = \"coros\" mais [coros].mcp ≠ \"relay\" : aucun serveur COROS déclaré.",
+                               fix="./install.sh --source coros")
+        return build_check(check_id, "info", "[coros].mcp ≠ \"relay\" — montre COROS non installée.", fix=None)
+    fix_install = "./install.sh --source coros" if source == "coros" else "./install.sh --coros"
+    relay = Path(__file__).resolve().parent / "arc_coros_mcp.py"
+    try:
+        servers = json.loads((workspace / ".mcp.json").read_text(encoding="utf-8")).get("mcpServers") or {}
+    except (OSError, ValueError, AttributeError):
+        servers = {}
+    entry = servers.get("coros") if isinstance(servers.get("coros"), dict) else {}
+    if not str(entry.get("command", "")).endswith("arc_coros_mcp.py"):
+        return build_check(check_id, "error", "Serveur MCP « coros » (relais) absent de .mcp.json.", fix=fix_install)
+    if not os.access(relay, os.X_OK):
+        return build_check(check_id, "error", f"Relais non exécutable ({relay}).", fix=fix_install)
+    claude_store = _read_json_object(home / ".claude.json") or {}
+    # Claude Code range le projet sous le chemin tel qu'il l'a vu, pas forcément résolu
+    # (macOS : /var → /private/var, ou un workspace atteint par un lien symbolique).
+    # Plusieurs clés peuvent désigner le même dossier (lancé une fois par chaque chemin) : toutes comptent.
+    target = os.path.realpath(workspace)
+    locals_ = [v.get("mcpServers") for k, v in (claude_store.get("projects") or {}).items()
+               if isinstance(v, dict) and os.path.realpath(k) == target]
+    if any(isinstance(local, dict) and "coros" in local for local in locals_):
+        return build_check(check_id, "warning",
+                           "Une entrée « coros » ajoutée à la main dans Claude Code masque le relais du projet "
+                           "(portée locale prioritaire) : deux connexions, et la vôtre n'est pas renouvelée par le projet.",
+                           fix="claude mcp remove coros -s local")
+    tdir = _coros_token_dir(home)
+    tokens = _read_json_object(tdir / "tokens.json")
+    if tokens is None or not (tdir / "client.json").is_file() or not tokens.get("access_token"):
+        return build_check(check_id, "error", "Compte COROS non connecté (aucun jeton du projet).", fix=COROS_LOGIN_FIX)
+    if not tokens.get("refresh_token"):
+        return build_check(check_id, "error", "Jeton de rafraîchissement COROS absent : la connexion ne peut pas se renouveler.",
+                           fix=COROS_LOGIN_FIX)
+    loose = []
+    for path in (tdir, tdir / "client.json", tdir / "tokens.json"):
+        try:
+            if path.stat().st_mode & 0o077:
+                loose.append(path.name)
+        except OSError:
+            pass
+    if loose:
+        return build_check(check_id, "warning",
+                           f"Jetons COROS lisibles par d'autres utilisateurs ({', '.join(loose)}).",
+                           fix=f"chmod 700 ~/{COROS_TOKEN_DIR_REL} && chmod 600 ~/{COROS_TOKEN_DIR_REL}/*.json")
+    expires = _safe_epoch_to_datetime(tokens.get("expires_at"))
+    days = round((expires - now).total_seconds() / 86400, 1) if expires else None
+    validity = (f"accès encore valable {days} jours" if days is not None and days > 0
+                else "accès expiré, renouvelé au prochain appel")
+    if probe:
+        try:
+            proc = subprocess.run([sys.executable, str(relay.parent / "arc_coros_auth.py"), "verify", "--json"],
+                                  capture_output=True, text=True, timeout=60)
+            result = json.loads(proc.stdout or "{}")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            result = {"ok": False, "error": str(exc)}
+        if not result.get("ok"):
+            return build_check(check_id, "error", f"MCP COROS : {result.get('error', 'appel refusé')}.", fix=COROS_LOGIN_FIX)
+        return build_check(check_id, "ok", f"COROS : relais déclaré, connecté, {result.get('tools')} outils (appel réel).",
+                           fix=None)
+    return build_check(check_id, "ok",
+                       f"COROS : relais déclaré, jetons du projet présents ({validity} ; valeurs non affichées, "
+                       "aucun appel réseau ici — --probe-mcp pour un appel réel).", fix=None)
+
 
 # ---------------------------------------------------------------------------
 # intervals_mcp_pin (#165)
@@ -1216,11 +1440,33 @@ def _mcp_gateway_only(workspace: Path) -> bool:
     if not isinstance(servers, dict):
         return False
     # Serveur direct : « garmin » ou tout nom commençant par « intervals » (Intervals_icu…), sans tenir compte de la casse.
-    direct = [n for n in servers if str(n).lower() == "garmin" or str(n).lower().startswith(("intervals", "strava"))]
+    direct = [n for n in servers if str(n).lower() in ("garmin", "coros")
+              or str(n).lower().startswith(("intervals", "strava"))]
     return "leanproxy" in servers and not direct
 
 
-def check_llm_config(config: dict, workspace: Optional[Path] = None) -> dict:
+# Points du diagnostic `arc_llm.py check` (#268) déjà couverts par les contrôles statiques de `llm_config`
+# ou par `opencode_cli` : non repris, pour ne pas dire deux fois la même chose.
+_LLM_DIAG_SKIP = {"key", "env_mode", "key_config", "opencode"}
+
+
+def _llm_diagnostic(workspace: Optional[Path], probe: bool) -> Optional[list]:
+    """Points `warn`/`error` du diagnostic de connexion IA (`arc_llm.py check`), ou None s'il échoue.
+
+    Statique par défaut (aucun appel réseau) ; `probe` = `--probe-llm`. Le doctor reste robuste :
+    toute exception du diagnostic est avalée (il ne doit jamais empêcher les autres vérifications)."""
+    if workspace is None:
+        return []
+    try:
+        import arc_llm_check
+        report = arc_llm_check.run_checks(workspace, probe)
+    except Exception:  # noqa: BLE001
+        return None
+    kept = [c for c in report.get("checks", []) if c.get("status") in ("warn", "error") and c.get("id") not in _LLM_DIAG_SKIP]
+    return sorted(kept, key=lambda c: c["status"] != "error")   # les erreurs d'abord : leur action est proposée en premier
+
+
+def check_llm_config(config: dict, workspace: Optional[Path] = None, probe_llm: bool = False) -> dict:
     """Jamais plus sévère qu'un `warning` : une configuration LLM incohérente prive
     du chat ou de la sync API, mais n'empêche pas le reste du coach de fonctionner.
     Ne lit ni n'affiche jamais une clé — seulement son NOM, et sa présence."""
@@ -1278,10 +1524,26 @@ def check_llm_config(config: dict, workspace: Optional[Path] = None) -> dict:
             "ANTHROPIC_API_KEY est exporté dans l'environnement : Remote Control refuse la clé API "
             "(à garder dans llm.env uniquement)"
         )
+    diag = _llm_diagnostic(workspace, probe_llm)
+    unavailable = diag is None and workspace is not None
+    diag = diag or []
     if problems:
+        problems.extend(c["message"].rstrip(".") for c in diag)
+        if unavailable:
+            problems.append("diagnostic de connexion indisponible")
         return build_check(
             check_id, "warning", "Configuration LLM à revoir : " + " ; ".join(problems) + ".",
             fix="./install.sh --llm openrouter|anthropic|openai (crée llm.env en mode 600)",
+        )
+    if unavailable:
+        return build_check(
+            check_id, "info", "Configuration LLM cohérente, mais le diagnostic de connexion IA est indisponible "
+            "(essayez python3 scripts/arc_llm.py check).", fix="python3 scripts/arc_llm.py check",
+        )
+    if diag:
+        return build_check(
+            check_id, "warning", "Connexion IA à revoir : " + " ; ".join(c["message"].rstrip(".") for c in diag) + ".",
+            fix=" ; ".join(dict.fromkeys(c["action"] for c in diag if c.get("action"))) or None,
         )
     parts = [f"sync : {runner}" + (f" ({sync.get('model')})" if sync.get("model") else "")]
     if chat_on:
@@ -1289,7 +1551,8 @@ def check_llm_config(config: dict, workspace: Optional[Path] = None) -> dict:
     return build_check(
         check_id, "ok",
         "Configuration LLM cohérente — " + ", ".join(parts)
-        + (f" ; clé(s) {', '.join(keys)} présente(s) (valeurs non lues)." if keys else "."),
+        + (f" ; clé(s) {', '.join(keys)} présente(s) (valeurs non lues)." if keys else ".")
+        + (" Test réseau (--probe-llm) : aucun problème détecté." if probe_llm and workspace is not None else ""),
         fix=None,
     )
 
@@ -1302,7 +1565,20 @@ def _chat_health_url(chat: dict) -> str:
     return f"http://{host}:{chat.get('port', 8766)}/api/chat/healthz"
 
 
-def check_chat_service(home: Path, config: dict) -> dict:
+def _chat_container_deployed(engine_root: Path) -> bool:
+    """Vrai si `deploy/dashboard/.env` active `compose.chat.yaml` dans `COMPOSE_FILE` (chat en conteneur)."""
+    try:
+        text = (engine_root / "deploy/dashboard/.env").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        m = re.match(r"^\s*COMPOSE_FILE\s*=\s*(.*)$", line)
+        if m and "compose.chat.yaml" in m.group(1).strip().strip("\"'").split(":"):
+            return True
+    return False
+
+
+def check_chat_service(home: Path, config: dict, engine_root: Optional[Path] = None) -> dict:
     """`info`/`warning` uniquement — jamais `error` : un chat arrêté est une
     dégradation de confort, pas une panne du coach."""
     check_id = "chat_service"
@@ -1345,6 +1621,19 @@ def check_chat_service(home: Path, config: dict) -> dict:
     if reachable:
         where = "service installé" if installed else "lancé à la main (aucun service installé)"
         return build_check(check_id, "ok", f"Service du chat joignable ({where}).", fix=None)
+    if not installed and _chat_container_deployed(engine_root or Path(__file__).resolve().parent.parent):
+        # Déploiement en conteneur (compose.chat.yaml) : ni service systemd/launchd, ni port local — rien à sonder d'ici.
+        return build_check(
+            check_id, "info", "Chat déployé derrière un proxy (conteneur) — vérification locale impossible.",
+            fix=None,
+        )
+    if not installed and str(chat.get("auth") or "local") == "proxy":
+        return build_check(
+            check_id, "warning",
+            f"Chat activé (auth = proxy) : aucun service local et {url} injoignable — normal si le chat tourne "
+            "en conteneur (compose.chat.yaml) ; sinon : ./install.sh --chat",
+            fix="./install.sh --chat",
+        )
     if not installed:
         return build_check(
             check_id, "warning", f"Chat activé mais aucun service installé et {url} injoignable.",
@@ -1426,10 +1715,105 @@ def check_telegram(workspace: Path, home: Path, config: dict, now: datetime) -> 
     return build_check(check_id, "ok", f"Bot Telegram actif ({bridge} ; jeton non affiché).", fix=None)
 
 
+# ---------------------------------------------------------------------------
+# telegram_chat — conversation sur abonnement (Claude Code Channels, expérimental, #337)
+# ---------------------------------------------------------------------------
+
+TELEGRAM_CHAT_SYSTEMD_UNIT_REL = ".config/systemd/user/ai-running-coach-telegram-chat.service"
+TELEGRAM_CHAT_LAUNCHD_PLIST_REL = "Library/LaunchAgents/com.ai-running-coach.telegram-chat.plist"
+# Socket (-L) ET nom de session du tmux dédié (scripts/coach-telegram-chat.sh).
+TELEGRAM_CHAT_TMUX = "coach-telegram-chat"
+
+
+def _env_file_token(path: Path) -> str:
+    """Dernière valeur non vide de `TELEGRAM_BOT_TOKEN=` dans un fichier d'environnement ('' sinon).
+    La valeur sert uniquement à des comparaisons : elle n'est jamais écrite dans un message."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    values = [m.group(1).strip().strip("\"'") for m in
+              (re.match(r"^\s*(?:export\s+)?TELEGRAM_BOT_TOKEN=(.*)$", line) for line in text.splitlines()) if m]
+    values = [v for v in values if v]
+    return values[-1] if values else ""
+
+
+def _tmux_session_alive() -> bool:
+    tmux = _which_with_extra("tmux")
+    if not tmux:
+        return False
+    try:
+        done = subprocess.run([tmux, "-L", TELEGRAM_CHAT_TMUX, "has-session", "-t", TELEGRAM_CHAT_TMUX],
+                              capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def check_telegram_chat(workspace: Path, home: Path, config: dict) -> dict:
+    """`info`/`warning` uniquement (mode expérimental, confort). Ne compare les jetons que pour détecter
+    qu'ils sont IDENTIQUES (deux processus en long polling sur le même bot → erreur 409) : aucune valeur
+    de jeton n'apparaît dans un message. Aucun appel réseau."""
+    check_id = "telegram_chat"
+    install_fix = "scripts/coach-telegram-chat.sh install"
+    darwin = _uname() == "Darwin"
+    unit = home / (TELEGRAM_CHAT_LAUNCHD_PLIST_REL if darwin else TELEGRAM_CHAT_SYSTEMD_UNIT_REL)
+    session = _tmux_session_alive()
+    if not unit.is_file() and not session:
+        return build_check(check_id, "info",
+                           "Conversation Telegram sur abonnement (Channels, expérimental) non installée.",
+                           fix=install_fix)
+    problems: list = []
+    for tool, hint in (("claude", "Claude Code"), ("bun", "Bun, requis par le plugin Telegram"), ("tmux", "tmux")):
+        if not _which_with_extra(tool):
+            problems.append(f"{tool} introuvable ({hint})")
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or str(home / ".claude")
+    state = Path(os.environ.get("TELEGRAM_STATE_DIR") or (Path(config_dir) / "channels/telegram"))
+    env_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    plugin_token = env_token or _env_file_token(state / ".env")
+    if not plugin_token:
+        problems.append("plugin Telegram non configuré (/plugin install telegram@claude-plugins-official puis /telegram:configure)")
+    access = _read_json_object(state / "access.json")
+    if access is None:
+        problems.append("politique d'accès du bot absente ou illisible (scripts/coach-telegram-chat.sh run --pairing)")
+    else:
+        policy = access.get("dmPolicy", "pairing")
+        if policy != "allowlist":
+            problems.append(f"politique d'accès « {policy} » au lieu de « allowlist » (/telegram:access policy allowlist)")
+        elif not [i for i in (access.get("allowFrom") if isinstance(access.get("allowFrom"), list) else []) if str(i).strip()]:
+            problems.append("politique allowlist sans compte autorisé (/telegram:access pair <code>)")
+        raw_groups = access.get("groups")
+        if raw_groups is not None and not isinstance(raw_groups, dict):
+            problems.append("access.json : « groups » invalide (objet attendu), le script refusera de démarrer")
+        else:
+            groups = raw_groups or {}
+            open_groups = [g for g in groups.values()
+                           if not (isinstance(g, dict) and isinstance(g.get("allowFrom"), list) and g["allowFrom"])]
+            if open_groups:
+                problems.append(f"{len(open_groups)} groupe(s) sans liste allowFrom (ou invalide(s)) : n'importe quel "
+                                "membre parlerait au coach (/telegram:access)")
+    tg = config.get("telegram") or {}
+    bot_file = Path(os.path.expanduser(str(tg.get("token_file") or TELEGRAM_DEFAULT_TOKEN_FILE)))
+    if plugin_token and plugin_token == _env_file_token(bot_file):
+        problems.append("le jeton du plugin est identique à celui de [telegram].token_file : deux processus en long "
+                        "polling sur le même bot provoquent l'erreur 409 (créez un second bot avec BotFather)")
+    if not (workspace / ".claude/telegram-chat.settings.json").is_file():
+        problems.append("réglages dédiés absents (.claude/telegram-chat.settings.json : scripts/coach-telegram-chat.sh install)")
+    if unit.is_file() and not session:
+        problems.append("service installé mais session tmux absente (scripts/coach-telegram-chat.sh restart)")
+    elif not session:
+        problems.append("session tmux absente (scripts/coach-telegram-chat.sh start)")
+    if problems:
+        return build_check(check_id, "warning",
+                           "Conversation Telegram (Channels) à revoir : " + " ; ".join(problems) + ".",
+                           fix="scripts/coach-telegram-chat.sh status && scripts/coach-telegram-chat.sh logs" if unit.is_file() else install_fix)
+    return build_check(check_id, "ok",
+                       "Conversation Telegram sur abonnement active (Channels, expérimental ; bot distinct, jetons non affichés).",
+                       fix=None)
+
+
 def _find_opencode() -> Optional[str]:
-    extra = [str(Path.home() / ".local/bin"), str(Path.home() / ".opencode/bin"),
-             "/opt/homebrew/bin", "/usr/local/bin"]
-    return shutil.which("opencode", path=os.pathsep.join([os.environ.get("PATH", ""), *extra]))
+    return _which_with_extra("opencode")
 
 
 def check_opencode_cli(config: dict) -> dict:
@@ -1516,7 +1900,10 @@ def check_gear_sync(workspace: Path, config: dict) -> dict:
     2. profil : segment `garmin:` illisible ou uuid dupliqué entre puces (⚠️), paires actives
        sans segment `garmin: <uuid>` (ℹ️). Une puce `(ignorée)` (matériel Garmin volontairement non
        suivi) ou `(retirée)` n'est jamais réclamée. Lister le matériel Garmin sans puce exige
-       `get_gear` : c'est le rôle du coach, jamais du doctor.
+       `get_gear` : c'est le rôle du coach, jamais du doctor ;
+    3. retraite Garmin : d'après l'instantané `.arc/garmin_gear.json` (écrit par le coach ou la
+       synchronisation à chaque `get_gear`, lu ici sans appel), paires liées retirées dans Garmin mais
+       pas au profil (ℹ️ : déjà traitées comme retirées, à reporter sur la puce) ou l'inverse (ℹ️).
     """
     check_id = "gear_sync"
     source = (config.get("data") or {}).get("source", "garmin")
@@ -1525,6 +1912,12 @@ def check_gear_sync(workspace: Path, config: dict) -> dict:
             check_id, "info",
             "[data].source = \"strava\" — le serveur Strava ne rend que le NOM de la paire (aucun identifiant "
             "attribuable par séance) ; attribution via le chat/défaut.",
+            fix=None,
+        )
+    if source == "coros":
+        return build_check(
+            check_id, "info",
+            "[data].source = \"coros\" — le MCP COROS n'expose aucun matériel ; attribution via le chat/défaut.",
             fix=None,
         )
     if source == "intervals":
@@ -1581,6 +1974,26 @@ def check_gear_sync(workspace: Path, config: dict) -> dict:
         return build_check(
             check_id, "warning", " ; ".join(problems) + whitelist_note + " — ces puces ne seront pas associées.",
             fix=f"corrigez les segments `garmin: <uuid>` de {rel} (uuid recopié de get_gear, un par paire)",
+        )
+    import arc_garmin_gear as GG
+    snapshot = GG.load_cache(workspace)
+    drift = GG.status_drift(pairs, snapshot)
+    retired_in_garmin = [d for d in drift if d["kind"] == "retired_in_garmin"]
+    if drift:
+        parts = []
+        if retired_in_garmin:
+            parts.append(f"{len(retired_in_garmin)} paire(s) retirée(s) dans Garmin mais pas au profil ("
+                         + ", ".join(d["name"] for d in retired_in_garmin) + ") — déjà traitée(s) comme retirée(s) "
+                         "(aucune alerte, aucun rappel d'inspection)")
+        back = [d for d in drift if d["kind"] == "active_in_garmin"]
+        if back:
+            parts.append(f"{len(back)} paire(s) retirée(s) au profil mais active(s) dans Garmin ("
+                         + ", ".join(d["name"] for d in back) + ") — le profil prime, rien n'est changé")
+        return build_check(
+            check_id, "info", " ; ".join(parts) + whitelist_note + ".",
+            fix=(f"demandez au coach de noter la retraite au profil (python3 scripts/arc_index.py garmin-gear-status "
+                 f"--mark-retired <id>, après votre accord)" if retired_in_garmin else
+                 "retirez la paire dans Garmin Connect, ou enlevez « (retirée) » de sa puce si elle est de nouveau portée"),
         )
     active = [g for g in pairs if not g.get("retired") and not g.get("ignored")]
     unlinked = [g for g in active if not g.get("garmin_uuid")]
@@ -1825,7 +2238,7 @@ def check_gear_history(workspace: Path, config: dict) -> dict:
     `activities/`, jamais l'index ni Garmin) ; jamais un avertissement."""
     check_id = "gear_history"
     source = (config.get("data") or {}).get("source", "garmin")
-    if source in ("intervals", "strava"):
+    if source in ("intervals", "strava", "coros"):
         return build_check(check_id, "info",
                            f"[data].source = \"{source}\" — pas de matériel Garmin à rattraper.", fix=None)
     with_id = without_gear = 0
@@ -1865,10 +2278,10 @@ def check_garmin_check_not_applicable(check_id: str, source: str = "intervals") 
 
 
 def run_single_check(check_id: str, workspace: Path, now: datetime, tokens_dir: Path, probe_mcp: bool,
-                     probe_ow: bool = True) -> dict:
+                     probe_ow: bool = True, probe_llm: bool = False) -> dict:
     config = _load_config(workspace)
     source = (config.get("data") or {}).get("source", "garmin")
-    if check_id in ("garmin_token", "garmin_mcp") and source in ("intervals", "strava"):
+    if check_id in ("garmin_token", "garmin_mcp") and source in ("intervals", "strava", "coros"):
         return check_garmin_check_not_applicable(check_id, source)
     if check_id == "garmin_token":
         return check_garmin_token(now, tokens_dir)
@@ -1901,7 +2314,7 @@ def run_single_check(check_id: str, workspace: Path, now: datetime, tokens_dir: 
     if check_id == "intervals_mcp_pin":
         return check_intervals_mcp_pin(config, Path.home())
     if check_id == "llm_config":
-        return check_llm_config(config, workspace)
+        return check_llm_config(config, workspace, probe_llm)
     if check_id == "chat_service":
         return check_chat_service(Path.home(), config)
     if check_id == "opencode_cli":
@@ -1910,14 +2323,19 @@ def run_single_check(check_id: str, workspace: Path, now: datetime, tokens_dir: 
         return check_strava_connection(workspace, config, Path.home())
     if check_id == "telegram":
         return check_telegram(workspace, Path.home(), config, now)
+    if check_id == "telegram_chat":
+        return check_telegram_chat(workspace, Path.home(), config)
     if check_id == "openwearables":
         return check_openwearables(workspace, config, now, probe_ow)
+    if check_id == "coros_connection":
+        return check_coros_connection(workspace, config, Path.home(), now, probe_mcp)
     raise ValueError(f"vérification inconnue : {check_id!r}")
 
 
 def run_all_checks(workspace: Path, now: datetime, tokens_dir: Path, probe_mcp: bool = False,
-                   probe_ow: bool = True) -> list:
-    return [run_single_check(check_id, workspace, now, tokens_dir, probe_mcp, probe_ow) for check_id in CHECK_IDS]
+                   probe_ow: bool = True, probe_llm: bool = False) -> list:
+    return [run_single_check(check_id, workspace, now, tokens_dir, probe_mcp, probe_ow, probe_llm)
+            for check_id in CHECK_IDS]
 
 
 def render_table(checks: list) -> str:
@@ -1971,18 +2389,122 @@ def resolve_now(parsed_now: Optional[datetime]) -> datetime:
 def resolve_tokens_dir(raw: Optional[str], workspace: Path) -> Path:
     """Voir la docstring du module pour l'ordre de résolution complet — même
     logique que `garmin_mcp/__init__.py` (`GARMINTOKENS` d'abord), avec
-    `--tokens-dir` / `GARMIN_TOKENS_DIR` en plus pour les tests et #32."""
-    if raw:
-        return Path(raw).expanduser()
-    mcp_env = _resolve_mcp_server(workspace).get("env", {})
-    for source in (mcp_env, os.environ):
-        value = source.get("GARMINTOKENS")
-        if value:
-            return Path(value).expanduser()
-    value = os.environ.get("GARMIN_TOKENS_DIR")
-    if value:
-        return Path(value).expanduser()
-    return Path("~/.garminconnect").expanduser()
+    `--tokens-dir` / `GARMIN_TOKENS_DIR` en plus pour les tests et #32.
+    Implémentation partagée : `arc_credentials` (#127)."""
+    return arc_credentials.garmin_tokens_dir(raw, workspace)
+
+
+# ---------------------------------------------------------------------------
+# Mode famille (#127) : registre, jetons, ntfy, sync par membre
+# ---------------------------------------------------------------------------
+
+
+def _family_registry(raw: Optional[str]):
+    """(chemin, registre|None, erreur|None) ; `(None, None, None)` si aucun registre n'est à vérifier."""
+    import arc_family
+    if os.environ.get("ARC_LOCK_WORKSPACE") == "1":      # session confinée à UN workspace (chat d'un membre, sync)
+        return None, None, None
+    if not (raw or os.environ.get(arc_family.FAMILY_ENV)):    # jamais de découverte implicite du registre
+        return None, None, None
+    path = arc_family.resolve_registry_path(raw)
+    try:
+        return path, arc_family.load_registry(path), None
+    except ConfigError as exc:
+        return path, None, str(exc)
+
+
+def _crontab_text() -> str:
+    """Texte de la crontab de l'utilisateur ('' si absente ou injoignable)."""
+    try:
+        out = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout if out.returncode == 0 else ""
+
+
+def _member_scheduled(home: Path, crontab: str, workspace: Path) -> bool:
+    """Le workspace d'un membre a-t-il SA planification daily-sync ? Mêmes règles que `check_daily_sync`
+    (marqueur cron historique ou suffixé, label launchd historique ou suffixé, `watch.py` comme
+    `garmin_watch.py`) : appartenance lue sur l'`ARC_WORKSPACE` de la ligne / du plist, jamais sur une
+    simple présence du chemin dans le texte."""
+    # Une ligne / un plist SANS ARC_WORKSPACE (très ancienne installation) vaut « tous les workspaces » pour
+    # `_same_workspace` (mono-athlète) : ici elle marquerait chaque membre planifié. On exige donc une
+    # valeur déclarée.
+    for line in _own_cron_lines(crontab, workspace):
+        match = _ARC_WORKSPACE_RE.search(line)
+        if match and match.group(1):
+            return True
+    agents = home / "Library" / "LaunchAgents"
+    if not agents.is_dir():
+        return False
+    return any(_plist_workspace(p.read_text(encoding="utf-8", errors="replace"))
+               for p in _own_plists(home, workspace))
+
+
+def check_family(registry_path: Optional[Path], registry, error: Optional[str], home: Optional[Path] = None) -> list:
+    """Les quatre vérifications du mode famille. Ne lit aucun secret : ni jeton Garmin, ni jeton ntfy."""
+    if error is not None:
+        return [build_check("family_registry", "error", f"Registre famille invalide : {error}",
+                            fix="voir docs/family.md ; scripts/arc_family.py --family <registre>")]
+    members = list(registry.members.values())
+    checks = [build_check("family_registry", "ok",
+                          f"Registre {registry_path} valide : {len(members)} membre(s) "
+                          f"({', '.join(m.id for m in members)}).", fix=None, members=[m.id for m in members])]
+    configs = {m.id: _load_config(m.workspace) for m in members}
+
+    by_tokens: dict = {}
+    for member in members:
+        if (configs[member.id].get("data") or {}).get("source", "garmin") != "garmin":
+            continue                                     # source intervals : pas de jetons Garmin
+        tokens = resolve_tokens_dir(None, member.workspace)
+        try:
+            tokens = tokens.resolve()
+        except OSError:
+            pass
+        by_tokens.setdefault(str(tokens), []).append(member.id)
+    shared = {path: ids for path, ids in by_tokens.items() if len(ids) > 1}
+    if shared:
+        detail = "; ".join(f"{', '.join(ids)} → {path}" for path, ids in shared.items())
+        checks.append(build_check(
+            "family_tokens", "warning",
+            f"Dossier de jetons Garmin partagé entre membres ({detail}) : une connexion écrase l'autre.",
+            fix="un dossier de jetons propre à chaque membre : ./install.sh --workspace <dossier du membre> "
+                "--garmin-tokens <dossier> (GARMINTOKENS dans son .mcp.json)",
+            shared=[{"members": ids} for ids in shared.values()]))
+    else:
+        checks.append(build_check("family_tokens", "ok", "Aucun dossier de jetons Garmin partagé entre membres.",
+                                  fix=None))
+
+    by_topic: dict = {}
+    for member in members:
+        notif = configs[member.id].get("notifications") or {}
+        if notif.get("provider") == "ntfy" and notif.get("ntfy_topic"):
+            key = f"{str(notif.get('ntfy_url') or 'https://ntfy.sh').rstrip('/')}/{notif['ntfy_topic']}"
+            by_topic.setdefault(key, []).append(member.id)
+    same = [ids for ids in by_topic.values() if len(ids) > 1]
+    if same:
+        checks.append(build_check(
+            "family_ntfy", "warning",
+            "Même topic ntfy pour plusieurs membres (" + "; ".join(", ".join(ids) for ids in same)
+            + ") : chacun recevrait les notifications des autres.",
+            fix="[notifications].ntfy_topic distinct dans le workspace.user.toml de chaque membre",
+            shared=[{"members": ids} for ids in same]))
+    else:
+        checks.append(build_check("family_ntfy", "ok", "Chaque membre a son propre topic ntfy (ou n'en utilise pas).",
+                                  fix=None))
+
+    home = home or Path.home()
+    crontab = _crontab_text()
+    unscheduled = [m.id for m in members if not _member_scheduled(home, crontab, m.workspace)]
+    if unscheduled:
+        checks.append(build_check(
+            "family_sync", "info",
+            "Synchronisation planifiée non détectée pour : " + ", ".join(unscheduled)
+            + " (synchronisation manuelle, ou tâche d'un autre format).",
+            fix="./install.sh --workspace <dossier du membre> --daily-sync", members=unscheduled))
+    else:
+        checks.append(build_check("family_sync", "ok", "Chaque membre a une synchronisation planifiée.", fix=None))
+    return checks
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2007,7 +2529,17 @@ def build_parser() -> argparse.ArgumentParser:
              "[health].source = \"openwearables\" et une configuration complète, UN `arc_openwearables.py check` "
              "est fait (3 s par requête, sous-processus plafonné à 12 s) ; sans effet hors de cette source",
     )
+    parser.add_argument(
+        "--probe-llm", action="store_true",
+        help="connexion IA : un appel réseau minimal vers le fournisseur configuré (clé valide, crédit, quota gratuit) "
+             "— CONTACTE le fournisseur ; sans cette option, `llm_config` reste statique (voir `arc_llm.py check`)",
+    )
     parser.add_argument("--probe-ow", action="store_true", help=argparse.SUPPRESS)  # ancien nom : sans effet
+    parser.add_argument(
+        "--family", metavar="REGISTRE",
+        help="registre du mode famille (#127) : ajoute les vérifications family_* (ou ARC_FAMILY ; jamais avec "
+             "--check, ni sous ARC_LOCK_WORKSPACE=1 qui interdit de décrire les autres membres)",
+    )
     return parser
 
 
@@ -2016,11 +2548,18 @@ def main(argv: Optional[list] = None) -> int:
     workspace = workspace_root(args.workspace)
     now = resolve_now(args.now)
     tokens_dir = resolve_tokens_dir(args.tokens_dir, workspace)
+    _, tokens_source = arc_credentials.garmin_tokens_dir_with_source(args.tokens_dir, workspace)
 
     if args.check:
-        checks = [run_single_check(args.check, workspace, now, tokens_dir, args.probe_mcp, not args.no_probe_ow)]
+        checks = [run_single_check(args.check, workspace, now, tokens_dir, args.probe_mcp, not args.no_probe_ow,
+                                     args.probe_llm)]
     else:
-        checks = run_all_checks(workspace, now, tokens_dir, probe_mcp=args.probe_mcp, probe_ow=not args.no_probe_ow)
+        checks = run_all_checks(workspace, now, tokens_dir, probe_mcp=args.probe_mcp, probe_ow=not args.no_probe_ow,
+                                probe_llm=args.probe_llm)
+    if not args.check:
+        family_path, family_registry, family_error = _family_registry(args.family)
+        if family_path is not None:
+            checks = checks + check_family(family_path, family_registry, family_error)
     has_error = any(check["status"] == "error" for check in checks)
 
     if args.json:
@@ -2028,11 +2567,15 @@ def main(argv: Optional[list] = None) -> int:
             "generated_at": now.replace(microsecond=0).isoformat(),
             "workspace": str(workspace),
             "ok": not has_error,
+            "tokens_dir": str(tokens_dir),
+            "tokens_dir_source": tokens_source,
             "checks": checks,
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(f"coach doctor — {workspace}")
+        if tokens_source != arc_credentials.SOURCE_DEFAULT:
+            print(f"Jetons Garmin : {tokens_dir} (source : {tokens_source})")
         print(render_table(checks))
         print()
         if has_error:

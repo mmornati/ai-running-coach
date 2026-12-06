@@ -143,6 +143,9 @@ small { font-size: 0.82em; }
 .objective__text strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .objective__text span { color: #b8c4bd; font-size: 0.82rem; }
 .objective__none { color: #b8c4bd; font-size: 0.88rem; }
+.objective__link { display: flex; align-items: center; gap: inherit; min-width: 0; color: inherit; text-decoration: none; border-radius: 0.35rem; }
+.objective__link:hover .objective__text strong { text-decoration: underline; text-underline-offset: 0.18em; }
+.objective__link:focus-visible { outline: 2px solid var(--lime); outline-offset: 3px; }
 .objective__none code { background: rgba(255, 255, 255, 0.08); color: #e7ede9; }
 .top__actions { display: flex; align-items: center; gap: 0.6rem; }
 .update-pill { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0.75rem; border-radius: 999px; background: color-mix(in srgb, var(--lime) 18%, transparent); border: 1px solid color-mix(in srgb, var(--lime) 55%, transparent); color: #e7ede9; font-size: 0.8rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
@@ -166,7 +169,7 @@ small { font-size: 0.82em; }
 .nav a[aria-current="page"]::before { content: ""; display: inline-block; width: 0.42rem; height: 0.42rem; border-radius: 50%; background: var(--lime-strong); margin-right: 0.5rem; vertical-align: 0.1em; }
 .nav__debt { margin-top: 1rem; font-size: 0.84rem; color: var(--warn) !important; }
 
-.main { padding: 1.75rem clamp(1rem, 3vw, 2.5rem) 4rem; max-width: 68rem; outline: none; }
+.main { padding: 1.75rem clamp(1rem, 3vw, 2.5rem) 4rem; max-width: 68rem; outline: none; overflow-wrap: break-word; }
 .main[aria-busy="true"] { opacity: 0.6; transition: opacity 120ms ease; }
 
 /* ---------------------------------------------------------------- titres, bandes */
@@ -196,6 +199,14 @@ select { font: inherit; color: var(--ink); background: var(--surface); border: 1
 .verdict__word { font: 700 1.6rem/1.1 var(--display); letter-spacing: -0.02em; display: flex; align-items: center; gap: 0.6rem; }
 .verdict__word::before { content: ""; width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--ink-faint); flex: none; }
 .verdict__why { margin: 0; color: var(--ink-soft); max-width: 62ch; }
+.advice { grid-column: 1 / -1; list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.4rem; }
+.advice li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.6rem; }
+.advice__label { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-soft); }
+.advice__title { font-weight: 600; }
+.advice__title small { font-weight: 500; color: var(--ink-soft); }
+.advice__action { padding: 0.1rem 0.5rem; border: 1px solid var(--line-strong, currentColor); border-radius: 0.3rem; font-size: 0.82rem; font-weight: 600; }
+.advice__action--keep { color: var(--ok); } .advice__action--lighten, .advice__action--replace { color: var(--warn); } .advice__action--cancel { color: var(--bad); }
+.advice__action--none { border-style: dashed; color: var(--ink-soft); font-weight: 500; }
 .verdict--green { background: var(--ok-bg); } .verdict--green .verdict__word { color: var(--ok); } .verdict--green .verdict__word::before { background: var(--ok); }
 .verdict--amber { background: var(--warn-bg); } .verdict--amber .verdict__word { color: var(--warn); } .verdict--amber .verdict__word::before { background: var(--warn); }
 .verdict--red { background: var(--bad-bg); } .verdict--red .verdict__word { color: var(--bad); } .verdict--red .verdict__word::before { background: var(--bad); }
@@ -881,6 +892,8 @@ button.seg:focus-visible, .link-btn:focus-visible { outline: 2px solid var(--foc
 .rb-controls .toolbar { gap: 0.5rem; }
 .rb-controls__label { color: var(--ink-faint); font-size: 0.82rem; margin-right: 0.15rem; }
 .rb-picks { display: inline-flex; gap: 0.4rem; }
+/* Points de passage : une seule table (et un seul compte de frontale) visible, à l'écran comme à l'impression. */
+.rb .rb-mode:not(.is-on) { display: none !important; }
 .rb-actions { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; margin-left: auto; }
 .rb .rb-sheet { display: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem 1.4rem; }
 .rb .rb-sheet.is-active { display: block; }

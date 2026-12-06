@@ -66,17 +66,21 @@ base_url = ""
 # (mode 600) — jamais la clé elle-même. Non vide = mode API (facturé au token) ;
 # vide = abonnement. Ex. "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY".
 api_key_env = ""
+# Magasin d'authentification OpenCode dédié au coach (abonnement ChatGPT / GitHub Copilot,
+# `./install.sh --llm chatgpt|copilot`, docs/choisir-son-ia.md). Vide = comportement historique ;
+# chemin relatif = depuis le workspace. Même valeur que [chat].opencode_data_dir.
+opencode_data_dir = ""
 # Plafond de dépense quotidien en EUR de la synchronisation. Appliqué seulement quand le
 # runner rapporte son coût (opencode, claude en mode API) : au-delà, le run est sauté
 # et une notification part. Sans effet en abonnement.
 daily_budget_eur = 0.5
 # Déclenchement (réinstaller avec `./install.sh --daily-sync` après un changement) :
 #   "schedule" — le LLM tourne aux heures fixes de `times`, qu'il y ait du neuf ou non.
-#   "watch"    — scripts/garmin_watch.py interroge Garmin toutes les `watch_interval_min`
+#   "watch"    — scripts/watch.py interroge Garmin ou COROS toutes les `watch_interval_min`
 #                minutes SANS LLM (un appel HTTP, zéro token) et ne lance la synchronisation
 #                que si une séance ou le sommeil du jour manque dans le workspace : le bilan
 #                matinal suit votre réveil réel, une séance du soir est traitée le soir.
-#                Garmin uniquement ([data].source = "garmin") — voir docs/mobile.md.
+#                Garmin ou COROS ([data].source = "garmin" ou "coros") — voir docs/mobile.md.
 mode = "schedule"
 # Heures locales de lancement en mode "schedule" (cron/launchd).
 # Défaut : après la nuit (sommeil/HRV synchronisés) et après la sortie du midi.
@@ -200,7 +204,7 @@ stale_after_h = 36
 #           (trace `garmin_pushed`). Les outils ne sont ajoutés à la liste blanche qu'à
 #           l'installation : relancer `./install.sh` après le changement (ou
 #           `./install.sh --nutrition-sync ask`).
-# Indisponible avec [data].source = "intervals" ou "strava" (dit explicitement). Valeur invalide = "off".
+# Indisponible avec [data].source = "intervals", "strava" ou "coros" (dit explicitement). Valeur invalide = "off".
 # Une seule source de vérité par jour : voir docs/configuration.md.
 garmin_sync = "off"
 
@@ -221,11 +225,24 @@ platform = "off"
 #   "ask" — le coach PROPOSE d'inscrire la sortie ; « oui » explicite à chaque fois, jamais en headless
 mywhoosh_calendar = "off"
 
+[vanoor]
+# Export des séances vers l'app Vanoor (Apple Watch) — OPT-IN STRICT (skill `vanoor-export`).
+#   "off" — défaut : aucun fichier .vanoor, aucun agent n'en parle
+#   "on"  — à chaque validation de semaine, le coach écrit `weeks/semaine-<lundi>.vanoor` (séances de course
+#           structurées : étapes, cibles FC/allure, répétitions) ; le course-strategist écrit le plan de
+#           course dans `races/` (une étape par segment, allure du scénario, rappel à chaque ravito). Rien n'est poussé :
+#           l'athlète importe le fichier dans l'app iPhone (Mes séances → + → Importer des séances).
+# Valeur inconnue = "off". Script : `python3 scripts/arc_vanoor.py` (week | race | validate).
+export = "off"
+# Dossier où écrire les fichiers (sous-dossiers `weeks/` et `races/`). Vide = `exports/vanoor/` dans le workspace (gitignoré). Un dossier
+# synchronisé avec l'iPhone (iCloud Drive) évite la copie à la main, ex. "~/iCloudDrive/Vanoor".
+output_dir = ""
+
 [data]
 # Source de données primaire des agents (#68).
 #   "garmin"    — Garmin Connect, via garmin-mcp (défaut, comportement historique)
-#   "intervals" — intervals.icu (ouvre le projet aux montres non-Garmin : COROS,
-#                 Suunto, Polar, Apple — tout ce qu'intervals.icu synchronise),
+#   "intervals" — intervals.icu (ouvre le projet aux montres non-Garmin : Suunto,
+#                 Polar, Apple — tout ce qu'intervals.icu synchronise),
 #                 via le serveur MCP communautaire hhopke/intervals-icu-mcp (#165)
 #   "strava"    — Strava (#164), source « universelle » (toutes marques de montres) :
 #                 activités + flux par seconde (donc les KPI FIT : zones, GAP,
@@ -233,14 +250,30 @@ mywhoosh_calendar = "off"
 #                 (npm, nécessite Node.js >= 18). Pas de HRV, de FC de repos, de sommeil
 #                 ni de readiness côté Strava : `[health].morning_check` se dégrade
 #                 explicitement. Voir docs/strava-setup.md.
+#   "coros"     — montre COROS (#168), par le MCP officiel de COROS (relais du projet,
+#                 implique [coros].mcp = "relay") : activités, FIT, HRV, FC de repos,
+#                 sommeil, récupération COROS (nommée, jamais convertie), séances envoyées
+#                 à la montre — comme Garmin. Voir docs/coros.md.
 # Change la source des outils appelés par `coach`/`medical`/`garmin-daily-sync`
 # (voir la table de correspondance dans AGENTS.md) et la destination du push de
 # séances planifiées. Certaines fonctionnalités Garmin (téléchargement FIT,
 # upload de parcours, score de readiness algorithmique) n'ont pas d'équivalent
 # côté intervals.icu et sont alors explicitement indisponibles plutôt que
 # devinées — voir AGENTS.md, section « Backends MCP ». `./install.sh --source
-# intervals` (ou `--source strava`) installe le serveur correspondant et écrit cette clé.
+# intervals` (ou `--source strava`, `--source coros`) installe le serveur correspondant et écrit cette clé.
 source = "garmin"
+
+[coros]
+# Montre COROS : MCP officiel de COROS via un relais local (`scripts/arc_coros_mcp.py`).
+#   "off"   — défaut : rien d'installé, aucun agent n'en parle
+#   "relay" — `./install.sh --coros` déclare le serveur `coros` dans la config de chaque IA
+#             (Claude Code, Copilot, Cursor, OpenCode, Gemini, Windsurf) ; l'athlète se connecte
+#             UNE fois (`python3 scripts/arc_coros_auth.py login`), jetons dans
+#             ~/.config/ai-running-coach/coros/ (600). Séances envoyées directement à la
+#             montre, renforcement par les séances types. Avec une autre source, lectures
+#             COROS dans la session seulement ; `--source coros` en fait la source de données.
+# Écrite par install.sh (--coros / --no-coros / --source coros). Voir docs/coros.md.
+mcp = "off"
 
 [metrics]
 # VAM sur les montées détectées (#46) : gain d'altitude minimal (m) et pente
@@ -300,6 +333,10 @@ severity_r4_monotony_projected = "warn"
 severity_r5_quality_after_red = "block"
 severity_r6_long_run_share = "warn"
 severity_r7_consecutive_quality = "warn"
+# R8 : pic de charge d'UNE séance (distance / plus longue sortie running/trail des 30 jours
+# précédents, Frandsen et al., BJSM 2025;59(17):1203-1210). Aucun seuil à régler : se
+# déclenche dès ratio > 1,10 (l'étude associe toute hausse > 10 % à plus de blessures de surcharge).
+severity_r8_session_spike = "warn"
 
 [chat]
 # Chat avec le coach dans le tableau de bord (voir docs/dashboard/chat.md). Désactivé par
@@ -315,6 +352,9 @@ model = "claude-sonnet-5-5"
 base_url = ""
 # NOM de la variable qui porte la clé (llm.env ou environnement), jamais la clé elle-même.
 api_key_env = "ANTHROPIC_API_KEY"
+# Magasin d'authentification OpenCode dédié au coach (abonnement ChatGPT / Copilot) : XDG_DATA_HOME
+# du chat pour ces fournisseurs. Vide = chat isolé sous .arc/chat/opencode/xdg, comme avant.
+opencode_data_dir = ""
 # Port du service (127.0.0.1 sauf si `listen` est défini) et interface d'écoute.
 port = 8766
 listen = "127.0.0.1"
@@ -353,6 +393,10 @@ ntfy_delay_s = 60
 # Plafond (€) de ce qu'un tour peut dépenser : le reste du budget du jour reste disponible
 # pour une autre conversation ou une approbation tardive. 0 = tout le reste du jour.
 turn_budget_max_eur = 1.0
+# Pièces jointes du chat (#342) : taille maximale (octets) d'un fichier envoyé par le bouton 📎
+# (GPX, TCX, FIT, photos JPEG / PNG / WebP). 20 Mo par défaut. Cette limite ne concerne que
+# l'envoi de fichiers : les messages texte restent plafonnés à 64 Ko.
+upload_max_bytes = 20971520
 
 [telegram]
 # Bot Telegram (#174, voir docs/telegram.md) : retours en un geste SANS modèle ni clé d'API
@@ -375,6 +419,20 @@ send_summary = true
 chat_bridge = false
 # Durée (s) d'une interrogation longue de l'API Telegram (getUpdates).
 poll_timeout_s = 30
+
+[telegram_chat]
+# Conversation libre avec le coach depuis Telegram SUR ABONNEMENT claude.ai (Claude Code Channels,
+# plugin officiel ; EXPÉRIMENTAL — research preview). Session permanente gérée par
+# `scripts/coach-telegram-chat.sh install` (docs/telegram.md, « Niveau 3 »). Distinct du bot
+# [telegram] : il faut un SECOND bot (BotFather) — le jeton du plugin
+# (~/.claude/channels/telegram/.env) ne doit pas être celui de [telegram].token_file, sinon deux
+# processus lisent le même bot (erreur 409) et le script refuse de démarrer.
+# Mode de permission de la session : « default » (défaut), « plan » ou « acceptEdits ». Les outils
+# autorisés d'office, soumis à approbation ou interdits viennent de templates/settings.telegram.json
+# (alignés sur config/chat-policy.toml) ; acceptEdits validerait en plus toute écriture du workspace.
+permission_mode = "default"
+# Heure locale du redémarrage quotidien (contexte neuf). "" pour désactiver.
+daily_restart = "03:30"
 
 [dashboard]
 # Tableau de bord local (`scripts/dashboard.sh`) : lecture seule, n'écoute que sur
@@ -404,6 +462,19 @@ dem = "off"
 step_m = 50
 # Cache local des altitudes (<workspace>/.arc/dem-cache.json, jamais dans le dépôt).
 cache = true
+
+[permissions]
+# Claude Code INTERACTIF (installé dans <workspace>/.claude/settings.json par install.sh).
+# Lectures (Garmin, intervals.icu, Strava, COROS), dossiers de données et scripts du moteur :
+# toujours pré-autorisés, pour ne plus valider chaque appel. Relancer install.sh après un changement.
+# Écritures distantes (programmer/envoyer des séances, journaux, réglages) :
+#   "ask"   = Claude Code demande une approbation par outil (défaut, recommandé) ;
+#   "allow" = autorisées sans prompt (le coach confirme toujours dans la conversation avant de pousser).
+# Suppressions, téléchargements de fichiers et options --write/--apply des scripts : toujours « ask ».
+remote_writes = "ask"
+# Web : "open" (WebSearch + WebFetch, tout domaine ; défaut) | "domains" (WebSearch + liste de domaines
+# de templates/settings.telegram.json) | "ask" (approbation à chaque recherche / URL).
+web = "open"
 
 [privacy]
 # Séances personnelles (`arc_index.py dem-check <séance>`) : une trace d'activité révèle votre

@@ -5,29 +5,11 @@ Le tableau de bord met ces fichiers **sous vos yeux** : courbe de forme, bilan d
 matin, semaine planifiée face au réalisé, séances avec leurs splits, prédictions,
 calendrier — et le texte du coach à côté des chiffres.
 
-<!-- arc-video:tableau-de-bord -->
-<div class="arc-video-card" markdown>
-
-[![Tour du propriétaire](../video/tableau-de-bord/poster.jpg)](../video/tableau-de-bord/index.html)
-
-<div markdown>
-
-<span class="arc-video__meta">En vidéo · Étape 05 · 1 min 29</span>
-
-**[Tour du propriétaire](../video/tableau-de-bord/index.html)** — Visite guidée du tableau de bord local, en lecture seule : une question par vue.
-
-[Regarder](../video/tableau-de-bord/index.html) · [English](../video/tableau-de-bord/index.html?lang=en) · [Toutes les vidéos](../videos.md)
-
-</div>
-
-</div>
-<!-- /arc-video -->
-
-
 ![Vue « Aujourd'hui » : verdict du coach, bilan du matin, séance du jour et forme](../assets/dashboard/aujourdhui.webp)
 
-*Captures réalisées sur le workspace réel d'un athlète : la préparation et
-l'ultra-trail de 110 km du 13 septembre 2026, puis la reprise.*
+*Captures du design roadbook, générées par `scripts/docs_capture.py` sur le workspace de
+démonstration d'une athlète fictive (Camille, mardi 29 septembre 2026, à 54 jours du Trail des
+Crêtes) : aucune donnée réelle.*
 
 Il ne remplace pas la conversation avec le coach : il vous montre **ce qui est
 stocké**, et c'est d'autant plus précieux quand le coach tourne sans vous — en
@@ -192,6 +174,98 @@ et le volume se compte en kilomètres ; avec `[health].morning_check = "off"`, l
 Santé l'indique au lieu d'afficher des trous ; sans nutritionniste dans le staff, la
 vue Nutrition n'apparaît pas ; en unités impériales, tout s'affiche en miles.
 
+## Le design roadbook
+
+Depuis la version 1.4, le tableau de bord s'ouvre sur le design **roadbook** : la saison
+s'y lit comme le roadbook d'une course. En haut, le **profil du bloc** : une colonne par
+semaine jusqu'au jour de course, la hauteur pour le volume prévu, le plein pour le
+réalisé, les phases en sections et un repère « vous êtes ici ». Survolez ou parcourez-le
+au clavier : chaque semaine se raconte, un clic l'ouvre. Dessous, le jour se lit comme une
+feuille de ravito : le verdict du coach en grand, la séance remplacée barrée, puis le
+bilan du matin en lignes de barrière (valeur, référence, état en forme et en mot, jamais
+la couleur seule).
+
+<!-- arc-video:roadbook -->
+<div class="arc-video-card" markdown>
+
+[![Le nouveau roadbook](../video/roadbook/poster.jpg)](../video/roadbook/index.html)
+
+<div markdown>
+
+<span class="arc-video__meta">En vidéo · Étape 24 · 1 min 43</span>
+
+**[Le nouveau roadbook](../video/roadbook/index.html)** — Le tableau de bord se lit comme le roadbook d'une course : profil du bloc, feuille de ravito du jour avec le verdict en grand, semaine sur une ligne par séance, navigation rail ou barre du bas, application installable, données qui restent chez vous.
+
+[Regarder](../video/roadbook/index.html) · [English](../video/roadbook/index.html?lang=en) · [Toutes les vidéos](../videos.md)
+
+</div>
+
+</div>
+<!-- /arc-video -->
+
+Dans la vue Semaine, prévu et réalisé tiennent sur **une ligne par séance** : la
+séance planifiée, l'activité qui lui a été appariée juste dessous (lien, distance, D+,
+FC moyenne), la durée « prévu → réalisé » et un statut — *Faite*, *Écourtée* (moins de
+80 % de la durée prévue), *Allongée* (plus de 125 %), *Manquée*, *À faire*, *Prévue*.
+Une activité qu'aucune séance n'a appariée apparaît à part, *Hors plan*. L'appariement
+est celui de la conformité, calculé par le serveur : la vue et le bloc Conformité ne
+peuvent pas se contredire. Les seuils sont une approximation du projet.
+
+- **Par défaut** : tout le monde est passé au roadbook, y compris ceux qui avaient
+  choisi l'ancien design pendant l'essai.
+- **Revenir temporairement à l'ancien design** : « Ancien design (jusqu'à la 1.5) », en
+  bas du menu des sections, ou ajoutez `?design=classic` à l'adresse. Un avis rappelle
+  alors que l'ancien design disparaîtra avec la version 1.5.
+- **Retrouver le roadbook** : le lien de cet avis, ou `?design=roadbook` (l'ancien
+  `?design=beta` fonctionne aussi) ; le choix de l'ancien design est alors oublié.
+- Le choix de l'ancien design est mémorisé **par navigateur** : votre téléphone et votre
+  ordinateur peuvent avoir chacun le leur.
+- **Suppression** : l'ancien design et son lien disparaîtront avec la version 1.5.
+
+Les vues Aujourd'hui et Semaine sont redessinées ; les autres gardent leur contenu
+et prennent l'habillage du roadbook. Sur téléphone, une barre en bas donne
+Aujourd'hui, Semaine, Santé, Coach (ou Course, sans le chat) et toutes les sections ;
+sur ordinateur, un rail les range par groupes.
+
+L'ancien design en vidéo : la visite de l'étape 05, tournée avant la 1.4, montre le tableau
+de bord tel qu'il était avant le roadbook.
+
+<!-- arc-video:tableau-de-bord -->
+<div class="arc-video-card" markdown>
+
+[![Tour du propriétaire](../video/tableau-de-bord/poster.jpg)](../video/tableau-de-bord/index.html)
+
+<div markdown>
+
+<span class="arc-video__meta">En vidéo · Étape 05 · 1 min 29</span>
+
+**[Tour du propriétaire](../video/tableau-de-bord/index.html)** — Visite guidée du tableau de bord local, en lecture seule : une question par vue (ancien design, avant la 1.4).
+
+[Regarder](../video/tableau-de-bord/index.html) · [English](../video/tableau-de-bord/index.html?lang=en) · [Toutes les vidéos](../videos.md)
+
+</div>
+
+</div>
+<!-- /arc-video -->
+
+## Installer l'application (PWA)
+
+Le tableau de bord s'installe comme une application : icône sur l'écran d'accueil,
+plein écran, sans barre d'adresse. Avec le roadbook comme avec l'ancien design.
+
+- **Sur l'ordinateur** : `scripts/dashboard.sh`, puis l'icône d'installation de la
+  barre d'adresse (Chrome, Edge) ou *Fichier → Ajouter au Dock* (Safari).
+- **Sur le téléphone** : il faut l'adresse HTTPS du
+  [déploiement derrière un reverse proxy](docker.md) — le serveur local n'écoute que
+  sur `127.0.0.1`, que le téléphone n'atteint pas. Puis *Partager → Sur l'écran
+  d'accueil* (iPhone) ou *Installer l'application* (Android).
+
+Hors ligne, l'application s'ouvre encore, mais sans données : le cache ne garde que
+la **coque** (pages, styles, scripts, icônes). Les données de santé et de séances ne
+sont **jamais** mises en cache par le navigateur ; elles sont relues au serveur à
+chaque ouverture. Derrière Authentik, une page de connexion n'est jamais gardée à la
+place de l'application.
+
 ## D'où viennent les chiffres
 
 Les agents ouvrent chaque fichier par un petit bloc de données — le
@@ -229,9 +303,11 @@ contrat » dans le menu). Pour tout remettre d'aplomb : [Migrer vos fichiers](mi
 - Lecture seule : il n'écrit que sa propre base, dans `.arc/`.
 - Une page tierce qui tenterait de l'atteindre en se faisant passer pour
   `localhost` est refusée (protection contre le *DNS rebinding*).
-- Vos données ne quittent pas la machine. Deux ressources viennent de l'extérieur :
-  les polices de caractères (Inter, Sora), depuis Google Fonts ; hors ligne, le
-  navigateur se rabat sur ses polices système. Et les tuiles du fond de carte de la
+- Vos données ne quittent pas la machine. Les polices de caractères (Inter, Sora, et
+  Barlow Condensed pour le roadbook) sont servies par le tableau de bord lui-même,
+  depuis `web/fonts/` (licence SIL OFL 1.1) : aucun appel à Google Fonts, et
+  l'application installée les garde hors ligne. Une seule ressource vient de
+  l'extérieur : les tuiles du fond de carte de la
   page séance (OpenTopoMap par défaut) : le serveur de tuiles voit la zone affichée,
   jamais la trace ni la séance. Pour n'en charger aucune, posez
   `map_tiles = ""` dans la section `[dashboard]` de `config/workspace.user.toml` et

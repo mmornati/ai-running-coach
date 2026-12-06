@@ -30,7 +30,7 @@ câblage.
 <!-- /arc-video -->
 
 
-## Les sept règles
+## Les huit règles {#les-regles}
 
 | id | vérifie | sévérité par défaut |
 |---|---|---|
@@ -41,6 +41,7 @@ câblage.
 | `r5_quality_after_red` | séance de qualité le jour même ou le lendemain d'un verdict santé rouge | `block` |
 | `r6_long_run_share` | part de la plus longue sortie dans le volume hebdomadaire | `warn` |
 | `r7_consecutive_quality` | deux séances de qualité le même jour ou sur deux jours consécutifs | `warn` |
+| `r8_session_spike` | pic de charge d'**une** séance : sa distance vs la plus longue sortie course des 30 jours précédents | `warn` |
 
 Seuils et sévérités : `[guardrails]` de `config/workspace.toml`, voir
 [Configuration](configuration.md#les-garde-fous-guardrails).
@@ -49,6 +50,119 @@ Seuils et sévérités : `[guardrails]` de `config/workspace.toml`, voir
     Voir [Sources](#sources) ci-dessous pour le détail des réserves
     scientifiques. Remettez `severity_r1_acwr_projected = "block"` dans
     `[guardrails]` si vous préférez la fermeté.
+
+## R8 : pic de charge d'une séance {#r8-pic-de-charge}
+
+R1 et R6 regardent la semaine ; R8 regarde **une séance** et complète les deux.
+D'après Frandsen J.S.B. *et al.* (dernier auteur Nielsen R.O.), « How much
+running is too much? Identifying high-risk running sessions in a 5200-person
+cohort study », *Br J Sports Med* 2025;59(17):1203-1210,
+[doi 10.1136/bjsports-2024-109380](https://bjsm.bmj.com/content/59/17/1203).
+Selon le résumé de l'article, la cohorte compte 5205 coureurs (âge moyen
+45,8 ans, 22 % de femmes), suivis 18 mois avec des données Garmin
+(588 071 séances).
+
+`ratio = distance de la séance / plus longue distance de course des 30 jours précédents`
+
+Le jour de la séance est exclu ; la fenêtre est `[J-30, J-1]` (J-30 inclus, J-31
+exclu : choix du projet). Seuls `running` (route, tapis) et `trail` comptent,
+des deux côtés : le trail est inclus parce que l'étude compte toute séance de
+course enregistrée ; **randonnée et marche sont exclues** (contrairement à R6),
+et un vélo n'est ni évalué ni pris comme référence. Hazard ratios de blessure de
+surcharge rapportés par l'article :
+
+| Catégorie | Ratio | Hazard ratio (IC95) |
+|---|---|---|
+| référence | ≤ 1,10 | 1 |
+| faible | ]1,10 ; 1,30] | 1,64 (1,31–2,05) |
+| modéré | ]1,30 ; 2,00] | 1,52 (1,16–2,00) |
+| important | > 2,00 | 2,28 (1,50–3,48) |
+
+R8 se déclenche dès ratio **> 1,10**, quelle que soit la catégorie : l'étude
+conclut que le risque de blessure de surcharge augmente dès +10 %, et la
+catégorie « faible » a même le hazard ratio ponctuel le plus élevé. Les trois
+catégories ne forment pas un gradient régulier ; le message n'en suggère aucun
+(catégorie et hazard ratio exact restent dans le JSON).
+
+- **Plan** : R8 évalue chaque séance planifiée de course dont la date est
+  aujourd'hui ou à venir, qui porte une `planned_distance_m` et sans activité de
+  course déjà réalisée ce jour-là (une séance faite relève de `session-spike`).
+  Historique = activités **réalisées** de la fenêtre + séances planifiées encore
+  à venir (lues dans l'index, tous fichiers semaine confondus, y compris quand
+  chaque semaine a son fichier) + séances planifiées antérieures de la même
+  semaine. Le réalisé remplace le plan du même jour ; une séance passée sans
+  activité ne compte pas. `warn`, jamais bloquante.
+- **Plusieurs séances le même jour** : chacune est comparée séparément (la
+  « séance unique » de l'étude). Conséquence : la séance du matin ne compte pas
+  dans l'historique de celle du soir, puisque le jour est exclu.
+- **Séance sans distance** : aucune conclusion, jamais de distance déduite d'une
+  durée (`reason_code: "missing_planned_distance"`).
+- **Aucune sortie dans la fenêtre** : pas de ratio, « historique insuffisant »
+  (`insufficient_history`). Aucune séance de course à évaluer :
+  `nothing_to_evaluate`. Semaine de course : sautée.
+- **Séance réalisée** : `python3 scripts/arc_guardrails.py session-spike --date AAAA-MM-JJ`
+  rend en JSON (ou `--text`) le ratio, la catégorie, le hazard ratio et la FC
+  moyenne de chaque séance de course du jour. La sync quotidienne ajoute un segment
+  à la ligne `Alerte :` pour une séance **nouvellement synchronisée** avec un
+  ratio > 1,10 ([notification](mobile.md)), sans rien écrire.
+
+!!! note "Limites"
+    Les hazard ratios sont des risques relatifs de **groupe**, jamais la
+    probabilité qu'un athlète précis se blesse. L'article ne valide que la
+    dimension distance : dénivelé, descente et effort perçu (trail) sont hors
+    périmètre, faute de seuils validés.
+
+## Le verdict du matin appliqué à la séance prévue
+
+Le bilan matinal pose un verdict (maintenir, alléger, repos) à partir de la VFC,
+de la FC de repos et de la readiness. Seul, il ne dit pas quoi faire de la séance
+du planning : « footing facile au plus » un jour de renforcement laisse l'athlète
+sans consigne. La commande `day-advice` lit la séance prévue ce jour-là et rend
+une action par séance, avec la phrase à afficher :
+
+```bash
+python3 scripts/arc_guardrails.py day-advice --date 2026-11-15 --verdict amber
+```
+
+| Verdict | Séance prévue | Consigne |
+|---|---|---|
+| Maintenir (vert) | toutes | maintenue telle que prévue |
+| Alléger (orange) | qualité (tempo, seuil, VO2max, course) | remplacée par de l'endurance facile |
+| Alléger (orange) | renforcement | maintenue allégée : effort modéré, ni charge maximale ni pliométrie |
+| Alléger (orange) | récupération | maintenue |
+| Alléger (orange) | endurance, sortie longue, vélo | maintenue allégée : effort facile strict, sans dénivelé |
+| Repos (rouge) | toutes | annulée |
+
+La consigne est écrite dans le fichier santé du jour (`session_advice`), affichée
+sous le verdict du tableau de bord et reprise dans la [notification](mobile.md).
+Une séance remplacée ou annulée donne en plus une décision « proposée » ; une
+séance maintenue ou allégée n'en crée pas. La table est une approximation du
+projet : elle ne change jamais le verdict, elle le traduit sur le planning.
+
+La consigne est un point de départ, pas un ordre. L'athlète reste libre de faire
+autrement, et peut en discuter avec le coach dans le [chat](dashboard/chat.md) pour
+l'affiner selon ses sensations ou les contraintes du jour : ce qui est convenu
+remplace alors la consigne et est tracé comme une décision.
+
+## La dérive de charge réalisée
+
+Les règles ci-dessus vérifient ce que le coach **prescrit**. Une semaine courue
+au double du plan ne déclenchait rien : l'ACWR peut rester bas quand un gros bloc
+ancien gonfle la charge chronique. `load-drift` compare le réalisé de la semaine
+en cours (course à pied, du lundi au jour même) :
+
+- **au plan** de la semaine entière : alerte au-delà de 20 % de dépassement ;
+- **à la moyenne des trois semaines précédentes** : alerte au-delà de 1,5 fois.
+
+Dans les deux cas le dépassement doit atteindre 3 km (300 m pour le D+), pour ne
+pas alerter sur le bruit. La sync quotidienne lance la commande quand une séance
+de course vient d'être synchronisée et ajoute un segment à la ligne `Alerte :`,
+par exemple « Dérive de charge : 34,9 km cette semaine pour 17 km prévus
+(× 2,05) ». Semaine de course : aucune alerte.
+
+```bash
+python3 scripts/arc_guardrails.py load-drift --today 2026-11-13
+```
 
 ## Au-delà de la semaine : la projection jusqu'à la course
 
@@ -103,7 +217,7 @@ mesure.
   (R1/R2/R4) : sautées avec `reason_code: "missing_planned_duration"` — voir
   [Séances prescrites en distance](#seances-prescrites-en-distance) ci-dessous.
 - **Semaine de course** (date de `planning/active_objective.md` dans la
-  semaine proposée) : R1, R2, R3, R4, R6 et R7 sont sautées
+  semaine proposée) : R1, R2, R3, R4, R6, R7 et R8 sont sautées
   (`reason_code: "race_week"`) — l'objectif est d'éviter une progression trop
   agressive à l'entraînement, jamais de bloquer la course elle-même. R5 reste
   active (une alerte santé reste pertinente juste avant une course).
@@ -160,7 +274,7 @@ une estimation sans donnée — voir
 ## Sources
 
 Chaque règle cite sa source dans son champ `source` (littérature vérifiable
-pour R1/R4/R7 — Gabbett 2016, Foster 1998, Seiler & Kjerland 2006 — ou
+pour R1/R4/R7/R8 — Gabbett 2016, Foster 1998, Seiler & Kjerland 2006, Frandsen *et al.* 2025 — ou
 « convention du projet » explicite pour R2/R3/R6, faute de source unique et
 consensuelle). Le détail complet, avec les citations complètes, est dans
 `scripts/arc_guardrails.py::ASSUMPTIONS`.

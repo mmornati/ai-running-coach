@@ -43,7 +43,8 @@ from typing import Optional
 ENGINE = Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(ENGINE / "scripts"))
 
-from coach_config import ConfigError, _read_toml_fallback, read_toml, set_toml_key  # noqa: E402
+from coach_config import (ConfigError, _read_toml_fallback, locked_workspace, read_toml,  # noqa: E402
+                          set_toml_key)
 
 DEFAULT_URL = "https://ntfy.sh"
 DEFAULT_TOKEN_FILE = "~/.config/ai-running-coach/ntfy.token"
@@ -80,7 +81,15 @@ def err(msg: str) -> None:
 
 def resolve_workspace() -> Path:
     """Même règle que scripts/lib/config.sh : ARC_WORKSPACE, sinon le workspace mémorisé
-    par ./install.sh --workspace, sinon le moteur lui-même."""
+    par ./install.sh --workspace, sinon le moteur lui-même.
+
+    Sous ARC_LOCK_WORKSPACE=1 (#127, posé par daily-sync.sh), jamais de repli : un ARC_WORKSPACE
+    absent ou qui n'est pas un dossier est refusé (WorkspaceLockError), comme dans config.sh."""
+    locked = locked_workspace()
+    if locked is not None:
+        if not locked.is_dir():
+            raise NotifyError(f"ARC_LOCK_WORKSPACE=1 sans ARC_WORKSPACE valide ({locked}) : exécution refusée.")
+        return locked
     raw = os.environ.get("ARC_WORKSPACE", "")
     pointer = Path.home() / ".config/ai-running-coach/workspace"
     if not raw and pointer.is_file():
