@@ -58,7 +58,7 @@ jobs:
           persist-credentials: false
       - id: ichnos
         if: github.event_name == 'push'
-        uses: mmornati/ichnos@fe66df97b2d888089b74c23e9c4cfb41bcf5ec80 # main
+        uses: mmornati/ichnos@d332f2b8cafb2370234a1cc795e4c101f479800b # main
         with:
           passed-in-pull-request: |
             Tests
