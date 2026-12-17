@@ -15,7 +15,7 @@ ARC_LLM_TESTS=1 python3 tests/run_tests.py --tier c --repeat 3
 | | |
 |---|---|
 | **Date** | _jamais exécuté_ |
-| **Modèle** | `claude-haiku-4-5-20251001` (défaut) |
+| **Modèle** | `claude-haiku-5-5` (défaut) |
 | **Runner** | `claude -p` |
 | **Répétitions** | 3 par scénario |
 | **Seuil de réussite** | 2/3 |
