@@ -45,7 +45,7 @@ import coach_doctor  # noqa: E402 — réutilise TOKEN_VALIDITY_FALLBACK_DAYS (#
 # vrai `~/.garminconnect` du contributeur ou du runner CI.
 FAKE_TOKENS_DIRNAME = "garminconnect"
 
-DEFAULT_MODEL = "claude-haiku-4-5-20251001"
+DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_REPEAT = 3
 DEFAULT_THRESHOLD = 2 / 3
 
