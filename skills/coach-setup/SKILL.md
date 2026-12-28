@@ -194,7 +194,9 @@ Elle peut de la même façon compléter `planning/active_objective.md` via
 `--apply-objective <fichier.json>`. Seuls les libellés exacts du modèle sont
 acceptés et une valeur déjà présente n'est jamais remplacée. L'athlète peut
 indiquer qu'il n'a pas encore d'objectif : dans ce cas, ne rien inventer et le
-définir avec lui pendant la première conversation.
+définir avec lui pendant la première conversation. Le champ « Courses
+intermédiaires » s'écrit sur une seule ligne, `AAAA-MM-JJ Nom ; AAAA-MM-JJ Nom` :
+le tableau de bord en tire les fanions du profil du bloc.
 
 #### Mode passerelle (leanproxy)
 

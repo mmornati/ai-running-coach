@@ -30,7 +30,7 @@
 ## Contraintes connues
 
 - **Indisponibilités** : <!-- vacances, déplacements, examens -->
-- **Courses intermédiaires** :
+- **Courses intermédiaires** : <!-- AAAA-MM-JJ Nom ; AAAA-MM-JJ Nom — un fanion par course sur le tableau de bord -->
 - **Limites médicales en cours** :
 
 ## Journal des révisions
