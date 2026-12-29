@@ -23,8 +23,8 @@ Faits établis (voir `tests/data/fixtures/chat/opencode_*.json`, extraits du bin
     model:{providerID, modelID}} -> 204 ; `POST /session/{id}/abort` -> true.
   - `GET /event` (SSE, `data: {"type", "properties"}`) : `server.connected`, `session.status`
     {busy|idle}, `session.idle`, `message.updated` (info.role user|assistant, cost, tokens),
-    `message.part.updated` (part.type text|tool|step-start|step-finish…), `message.part.delta`
-    {partID, field:"text", delta}, `permission.asked`, `permission.replied`, `session.error`.
+    `message.part.updated` (part.type text|reasoning|tool|step-start|step-finish…), `message.part.delta`
+    {partID, field:"text", delta} (texte ET raisonnement : le type de la partie tranche), `permission.asked`, `permission.replied`, `session.error`.
   - Partie « tool » : `state.status` pending -> running (input complet) -> completed|error ;
     `step-finish` porte `tokens` {input, output, cache:{read, write}} et `cost` (USD).
   - `permission.asked` {id, permission, patterns, metadata, tool:{messageID, callID}} : NE porte PAS
@@ -79,9 +79,14 @@ from arc_chat_tools import (REFUSAL_DENY, display_input, fs_list_input, gate, ma
 
 OPENCODE_TESTED_VERSION = "1.18.35"
 DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"
+# Début du texte d'erreur d'OpenCode 1.18 pour un appel refusé par une règle `permission` de sa configuration.
+NATIVE_DENIAL = "specified a rule which prevents"
 DEFAULT_API_KEY_ENV = "OPENROUTER_API_KEY"
 
 HEALTH_TIMEOUT_S = 40.0
+# `opencode serve` occupe 1,3 à 1,6 Go dès le premier tour (mesuré le 2026-12-29, 1.18.35) et ne les rend pas :
+# on l'arrête après ce délai sans tour. Les sessions sont sur disque, le tour suivant le relance.
+SERVER_IDLE_STOP_S = 600.0
 EVENT_IDLE_TIMEOUT_S = 120.0     # sans évènement UTILE (les `server.heartbeat` ne comptent pas)
 SOCKET_TIMEOUT_S = 120.0         # lecture du flux SSE (le serveur émet un `server.heartbeat` régulier)
 TURN_TIMEOUT_S = 1800.0          # durée maximale d'un tour (hors attente d'approbation), `[chat].turn_timeout_s`
@@ -224,7 +229,11 @@ def build_config(model: str, base_url: str, api_key_env: str, mcp: dict, subscri
         "mcp": mcp,
         # `*` = ask : l'adaptateur reçoit CHAQUE demande de permission (lectures comprises) et
         # applique la politique du coach ; les outils sans objet disparaissent du contexte.
-        "permission": {"*": "ask", "question": "deny", "todowrite": "deny",
+        # Shell : la politique n'autorise que des scripts Python ; le reste (`ls`, `cat`…) est refusé par
+        # OpenCode lui-même, ce qui laisse le tour continuer. Un refus passant par l'adaptateur emporte les
+        # autres demandes en attente : deux commandes refusées en parallèle arrêtaient le tour (voir `_send`).
+        "permission": {"*": "ask", "bash": {"*": "deny", "python3 *": "ask"},
+                       "question": "deny", "todowrite": "deny",
                        "external_directory": "deny", "doom_loop": "deny"},
     }
 
@@ -252,6 +261,7 @@ class _Turn:
         self.rejecting: dict = {}
         self.user_ids: set = set()
         self.text_seen: dict = {}          # partID -> nb de caractères déjà émis
+        self.reasoning_parts: set = set()  # parties « reasoning » : jamais affichées
         self.tools: dict = {}              # callID -> {"tool","input","name","started","ended"}
         self.verdicts: dict = {}           # callID -> "allow"|"deny"|"pending"
         self.step_parts: set = set()
@@ -316,6 +326,8 @@ class OpenCodeBackend(ChatBackend):
         self._password = ""
         self._mcp_names: set = set()
         self._garmin_stamp: Optional[tuple] = None   # jetons Garmin vus par le garmin-mcp du serveur en cours
+        self._active_turns = 0
+        self._idle_timer: Optional[threading.Timer] = None
 
     # -- utilitaires de configuration ---------------------------------
 
@@ -615,6 +627,38 @@ class OpenCodeBackend(ChatBackend):
 
     def shutdown(self) -> None:
         with self._lock:
+            self._cancel_idle_timer()
+            self._stop_locked()
+
+    # -- arrêt au repos ------------------------------------------------------
+
+    def _cancel_idle_timer(self) -> None:
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _turn_begins(self) -> None:
+        with self._lock:
+            self._active_turns += 1
+            self._cancel_idle_timer()
+
+    def _turn_ends(self) -> None:
+        with self._lock:
+            self._active_turns -= 1
+            if self._active_turns or self._proc is None:
+                return
+            self._cancel_idle_timer()
+            timer = threading.Timer(SERVER_IDLE_STOP_S, lambda: self._stop_if_idle(timer))
+            timer.name, timer.daemon = "opencode-idle-stop", True
+            self._idle_timer = timer
+            timer.start()
+
+    def _stop_if_idle(self, timer: threading.Timer) -> None:
+        with self._lock:
+            # Minuterie remplacée ou annulée pendant qu'elle attendait le verrou : un tour a commencé.
+            if self._idle_timer is not timer or self._active_turns:
+                return
+            self._idle_timer = None
             self._stop_locked()
 
     # -- HTTP --------------------------------------------------------------
@@ -728,9 +772,11 @@ class OpenCodeBackend(ChatBackend):
                 if not lease.acquire(STORE_WAIT_S):
                     raise BackendError("La synchronisation du coach utilise la connexion ChatGPT en ce moment : "
                                        "réessaie dans quelques minutes.")
+        self._turn_begins()
         try:
             self._run_turn(ctx, user_message)
         finally:
+            self._turn_ends()
             if lease is not None:
                 lease.close()
 
@@ -997,6 +1043,8 @@ class OpenCodeBackend(ChatBackend):
         if not text:
             return
         pid = props.get("partID")
+        if pid in turn.reasoning_parts:
+            return
         turn.text_seen[pid] = turn.text_seen.get(pid, 0) + len(text)
         turn.ctx.emit("text_delta", {"text": text, "part": pid or ""})
 
@@ -1017,6 +1065,10 @@ class OpenCodeBackend(ChatBackend):
             if len(text) > seen:
                 turn.text_seen[part["id"]] = len(text)
                 turn.ctx.emit("text_delta", {"text": text[seen:], "part": part.get("id") or ""})
+        elif ptype == "reasoning":
+            # Raisonnement du modèle : ses deltas portent aussi `field: "text"`, seul le type de la partie
+            # (annoncée avant son premier delta) les distingue de la réponse.
+            turn.reasoning_parts.add(part.get("id"))
         elif ptype == "tool":
             self._on_tool(sid, turn, part, child)
         elif ptype == "step-finish":
@@ -1057,7 +1109,7 @@ class OpenCodeBackend(ChatBackend):
             verdict = turn.verdicts.get(call_id)
             if ok:
                 summary = "Terminé"
-            elif verdict == "deny":
+            elif verdict == "deny" or NATIVE_DENIAL in str(state.get("error") or ""):
                 summary = "Refusé"
             elif verdict == "pending":
                 summary = "En attente de confirmation"
@@ -1125,7 +1177,8 @@ class OpenCodeBackend(ChatBackend):
         permissions en attente de la même session, et celles-là sans message — ce qui arrête
         le tour (et annule la tâche d'un sous-agent). Quand le modèle lance plusieurs outils en
         parallèle et qu'un seul est refusé par la politique, les autorisations partent donc en
-        premier, le refus ensuite. Limite connue : deux refus simultanés dans la même session
+        premier, le refus ensuite. Les commandes hors `python3` sont refusées par OpenCode
+        (`build_config`) et ne passent pas ici. Limite connue : deux refus simultanés dans la même session
         arrêtent quand même le tour (le second est emporté sans message).
         """
         if not allow:
