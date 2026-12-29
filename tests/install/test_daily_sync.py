@@ -123,7 +123,7 @@ class TestDataSourceAwareTools(InstallAsserts):
             ws = self._runner_workspace(sb, None, "copilot")
             proc = sb.script("daily-sync.sh", "--dry-run", ARC_WORKSPACE=str(ws))
             self.assertSucceeded(proc)
-            for path in ("config/workspace.user.toml", ".mcp.json"):
+            for path in ("config/workspace.user.toml", "config/workspace.toml", ".mcp.json"):
                 self.assertOutputContains(proc, f"--deny-tool=write({path})")
 
     def test_intervals_source_forbids_every_write_tool_in_headless_runs(self):

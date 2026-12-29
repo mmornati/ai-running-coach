@@ -818,7 +818,8 @@ build_command() {
                  copilot -p "$(skill_prompt)" -s --no-ask-user
                  --allow-tool=read --allow-tool=write
                  '--allow-tool=shell(python3:*)' "--allow-tool=$MCP_SERVER_NAME"
-                 '--deny-tool=write(config/workspace.user.toml)' '--deny-tool=write(.mcp.json)')
+                 '--deny-tool=write(config/workspace.user.toml)' '--deny-tool=write(config/workspace.toml)'
+                 '--deny-tool=write(.mcp.json)')
             local _tool
             for _tool in $SYNC_DENY_TOOLS; do
                 CMD+=("--deny-tool=$MCP_SERVER_NAME($_tool)")

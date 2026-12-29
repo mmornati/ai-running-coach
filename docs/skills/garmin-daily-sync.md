@@ -83,7 +83,7 @@ un script précis suivi d'arguments.
 Avec Claude Code, le run n'écrit que dans les dossiers de données (`activities/`, `medical/`, `nutrition/`,
 `planning/`, `rapports/`, `gear/`) et dans `.arc/get_gear_response.json` (liste `SYNC_WRITE_PATHS`) ; toute
 autre écriture est refusée, dont `config/`, ainsi que `rm`, `mv`, `cp` et `sed`. Avec Copilot, seuls
-`config/workspace.user.toml` et `.mcp.json` sont refusés à son outil d'écriture.
+`config/workspace.user.toml`, `config/workspace.toml` et `.mcp.json` sont refusés à son outil d'écriture.
 
 Pour tous les exécuteurs, les scripts refusent eux-mêmes, sous `ARC_LLM_SANDBOX=1` (posé par `daily-sync.sh`
 sur la seule commande de l'IA), d'exécuter une commande, d'envoyer une notification, de changer la
