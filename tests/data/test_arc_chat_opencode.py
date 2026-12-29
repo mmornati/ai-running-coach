@@ -380,6 +380,9 @@ class TestConfigGeneration(OpenCodeCase):
         self.assertIn("deepseek/deepseek-v4.1-flash", cfg["provider"]["openrouter"]["models"])
         self.assertEqual(cfg["permission"]["*"], "ask")
         self.assertEqual(cfg["permission"]["question"], "deny")
+        # Hors `python3`, OpenCode refuse lui-même : deux refus en parallèle n'arrêtent plus le tour.
+        # L'ordre compte (la dernière règle qui correspond gagne).
+        self.assertEqual(list(cfg["permission"]["bash"].items()), [("*", "deny"), ("python3 *", "ask")])
         self.assertEqual(cfg["mcp"]["garmin"]["command"], ["garmin-mcp", "stdio"])
         self.assertFalse(cfg["autoupdate"])
 
@@ -648,6 +651,50 @@ class TestSubAgents(OpenCodeCase):
         aborts = [p for m, p, b in self.fake.requests if p.endswith("/abort")]
         self.assertIn(f"/session/{SID}/abort", aborts)
         self.assertIn(f"/session/{CHILD}/abort", aborts)
+
+
+class TestReasoningIsHidden(OpenCodeCase):
+    def test_reasoning_deltas_are_not_shown(self):
+        """OpenCode 1.18 : les deltas du raisonnement portent `field: "text"`, comme ceux de la réponse."""
+        def part(n, pid, ptype, text):
+            return {"id": n, "type": "message.part.updated", "properties": {"sessionID": "$SESSION", "part": {
+                "id": pid, "type": ptype, "messageID": "m1", "sessionID": "$SESSION", "text": text}}}
+
+        def delta(n, pid, text):
+            return {"id": n, "type": "message.part.delta", "properties": {
+                "sessionID": "$SESSION", "messageID": "m1", "partID": pid, "field": "text", "delta": text}}
+
+        h = self.run_turn({"events": [
+            {"id": "e1", "type": "session.status", "properties": {"sessionID": "$SESSION", "status": {"type": "busy"}}},
+            part("e2", "r1", "reasoning", ""), delta("e3", "r1", "The user asks"),
+            part("e4", "r1", "reasoning", "The user asks"),
+            part("e5", "t1", "text", ""), delta("e6", "t1", "Bonne "), part("e7", "t1", "text", "Bonne semaine."),
+            {"id": "e8", "type": "session.idle", "properties": {"sessionID": "$SESSION"}}]})
+        self.assertEqual("".join(p["text"] for p in h.of("text_delta")), "Bonne semaine.")
+
+
+class TestIdleStop(OpenCodeCase):
+    def test_server_stops_when_idle_then_restarts(self):
+        with mock.patch.object(O, "SERVER_IDLE_STOP_S", 0.2):
+            self.run_turn(fixture("opencode_edit_permission.json"))
+            proc = self.backend._proc
+            self.assertIsNotNone(proc, "le serveur reste disponible juste après le tour")
+            self.backend._idle_timer.join(5)
+            self.assertIsNone(self.backend._proc)
+            self.assertIsNotNone(proc.poll())
+            h = self.run_turn(fixture("opencode_edit_permission.json"))
+        self.assertEqual(h.of("done"), [{"reason": "end_turn"}])
+        self.assertEqual(len(self.spawned), 2)
+
+    def test_running_turn_is_never_stopped(self):
+        with mock.patch.object(O, "SERVER_IDLE_STOP_S", 60):
+            self.run_turn(fixture("opencode_edit_permission.json"))
+            stale = self.backend._idle_timer
+            self.backend._turn_begins()
+            self.backend._stop_if_idle(stale)      # minuterie déjà partie quand le tour commence
+            self.assertIsNotNone(self.backend._proc)
+            self.backend._turn_ends()
+            self.assertIsNot(self.backend._idle_timer, stale)
 
 
 class TestBudgetAndTimeouts(OpenCodeCase):

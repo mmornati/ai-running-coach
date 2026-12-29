@@ -240,6 +240,21 @@ Ce que fait la commande :
 - elle signale le changement de facturation : abonnement → clé facturée au jeton, plafonnée par
   `[sync].daily_budget_eur` (0,50 € par jour par défaut, `./install.sh --sync-budget EUR`).
 
+**Zéro rétention pour un modèle OpenRouter (ZDR).** Si vous ne l'imposez pas pour tout votre compte OpenRouter,
+vous pouvez l'imposer à un modèle dans `opencode.json`, à la racine du workspace ; le chat et la
+synchronisation le lisent tous les deux :
+
+```json
+{
+  "provider": {"openrouter": {"models": {
+    "deepseek/deepseek-v4.1-flash-1214": {"options": {"provider": {"zdr": true, "data_collection": "deny"}}}
+  }}}
+}
+```
+
+La clé est l'identifiant du modèle **sans** le préfixe `openrouter/` : ajoutez une entrée par modèle utilisé.
+Si aucun hébergeur du modèle n'accepte ces conditions, OpenRouter répond 404 au lieu d'envoyer vos données ailleurs.
+
 `--dry-run` montre les changements sans rien écrire ; `--json` rend un objet (jamais la valeur d'une clé).
 Le chat se règle à part (`[chat]`, [Le chat avec le coach](dashboard/chat.md)) : chat et synchronisation
 peuvent utiliser deux IA différentes. Les abonnements ChatGPT et Copilot gardent leur propre chemin
