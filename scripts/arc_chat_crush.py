@@ -91,9 +91,47 @@ Tu es le coach de l'athlète, pas un assistant de programmation : AGENTS.md fait
 # Traductions
 # ---------------------------------------------------------------------------
 
+# Paramètres acceptés par outil (sources v1.2.1), orthographe exacte. Crush (Go) lit les clés JSON sans tenir
+# compte de la casse et garde la dernière : {"command": permise, "COMMAND": interdite} montrerait la première à
+# la politique et exécuterait la seconde. Toute autre clé vaut donc refus.
+TOOL_KEYS = {
+    "view": {"file_path", "offset", "limit"},
+    "write": {"file_path", "content"},
+    "edit": {"file_path", "old_string", "new_string", "replace_all", "edits"},
+    "ls": {"path", "ignore", "depth"},
+    "glob": {"pattern", "path"},
+    "grep": {"pattern", "path", "include", "literal_text"},
+    "bash": {"command", "description", "working_dir", "run_in_background", "auto_background_after"},
+    "fetch": {"url", "format", "timeout"},
+}
+PATH_KEYS = ("file_path", "path", "working_dir")
+
+
+def _unambiguous(pairs: list) -> dict:
+    """`object_pairs_hook` : refuse deux clés égales à la casse près (l'outil n'en lirait qu'une)."""
+    if len({k.casefold() for k, _ in pairs}) != len(pairs):
+        raise ValueError("clés JSON en double")
+    return dict(pairs)
+
+
+def _valid_input(name: str, inp: dict) -> bool:
+    """Entrée que Crush lira exactement comme la politique."""
+    if name not in TOOL_KEYS:
+        return True                            # MCP : transmis tel quel ; autre outil : refusé ensuite
+    if set(inp) - TOOL_KEYS[name]:
+        return False
+    if name in ("view", "write", "edit") and not inp.get("file_path"):
+        return False
+    # Crush développe `$VAR` et `~` dans certains chemins : jamais un chemin de l'espace de travail.
+    return all(isinstance(inp[k], str) and not re.search(r"[$`\\]|^~", inp[k])
+               for k in PATH_KEYS if inp.get(k) is not None)
+
+
 def canonical_tool(name: str, tool_input: Optional[dict]) -> tuple:
-    """Nom d'outil Crush -> (nom canonique, entrée canonique)."""
+    """Nom d'outil Crush -> (nom canonique, entrée canonique) ; entrée ambiguë -> `other:` (refusé)."""
     inp = dict(tool_input or {})
+    if not _valid_input(name, inp):
+        return f"other:{name}", inp
     if name == "view":
         return "fs.read", {"path": inp.get("file_path") or ""}
     if name in ("write", "edit"):
@@ -259,8 +297,11 @@ class CrushBackend(ChatBackend):
     def llm_key_env(self) -> str:
         return str(self.config.get("api_key_env") or DEFAULT_API_KEY_ENV)
 
+    def _local(self) -> bool:
+        return bool(self._base_url()) and is_loopback_url(self._base_url())
+
     def _need_key(self) -> bool:
-        return not (self._base_url() and is_loopback_url(self._base_url()))
+        return not self._local()
 
     def _binary(self) -> Optional[str]:
         return str(self.config.get("crush_bin") or "") or shutil.which("crush")
@@ -277,6 +318,11 @@ class CrushBackend(ChatBackend):
             return "le backend crush ne gère pas les abonnements ChatGPT / Copilot : garder backend = \"opencode\""
         if self._need_key() and not os.environ.get(self.llm_key_env(), "").strip():
             return f"clé API absente : variable {self.llm_key_env()} vide (voir ~/.config/ai-running-coach/llm.env)"
+        if split_model(self._model())[0] != "openrouter" and not self._local():
+            return ("le backend crush ne connaît le coût réel qu'avec OpenRouter : sans lui, les plafonds de dépense "
+                    "ne protégeraient rien. Utiliser OpenRouter, un modèle local, ou backend = \"opencode\"")
+        if self._base_url() and not self._local():
+            return "le backend crush n'accepte [chat].base_url que pour un modèle local : garder backend = \"opencode\""
         # Crush remonte jusqu'à la racine du dépôt git : mêmes dossiers ici.
         chain = [self.workspace, *self.workspace.parents]
         root = next((i for i, p in enumerate(chain) if (p / ".git").exists()), 0)
@@ -671,6 +717,9 @@ class CrushBackend(ChatBackend):
             turn.counted.add(key)
             turn.tokens["input"] += int(key[0] or 0)
             turn.tokens["output"] += int(key[1] or 0)
+            if turn.cost_usd <= 0 and not (self._local() or arc_llm.is_openrouter_free_model(self._model())):
+                raise BackendError("Le fournisseur n'a pas communiqué le coût de cet échange : le budget ne peut pas "
+                                   "être respecté, le tour est arrêté.")
 
     def _on_message(self, turn: _Turn, message: dict) -> None:
         role, mid = message.get("role"), message.get("id") or ""
@@ -764,7 +813,13 @@ class CrushBackend(ChatBackend):
                     if not chunk:
                         break
                     chunks.append(chunk)
-                answer = self._decide(json.loads(b"".join(chunks)))
+                data = b"".join(chunks)
+                try:
+                    json.loads(data, object_pairs_hook=_unambiguous)
+                    clear = True
+                except ValueError:
+                    clear = False
+                answer = self._decide(json.loads(data), clear)
             except Exception:  # noqa: BLE001 — toute panne vaut refus
                 answer = {"decision": "deny", "reason": REFUSAL_DENY}
             try:
@@ -772,7 +827,8 @@ class CrushBackend(ChatBackend):
             except OSError:
                 pass                   # hook tué (tour annulé) : l'outil n'a pas tourné
 
-    def _decide(self, call: dict) -> dict:
+    def _decide(self, call: dict, clear: bool = True) -> dict:
+        """`clear` faux : clés en double dans l'appel, refusé sans consulter la politique."""
         turn = self._turns.get(call.get("session_id"))
         if turn is None or turn.cancel_at is not None or turn.ctx.cancelled.is_set():
             return {"decision": "deny", "reason": REFUSAL_DENY}
@@ -781,7 +837,7 @@ class CrushBackend(ChatBackend):
             turn.awaiting += 1
         try:
             tool, cinput = self._start_tool(turn, call_id, name, tool_input)
-            decision, reason = gate(turn.ctx, tool, cinput)
+            decision, reason = gate(turn.ctx, tool, cinput) if clear else ("deny", REFUSAL_DENY)
         finally:
             with turn.lock:
                 turn.awaiting -= 1

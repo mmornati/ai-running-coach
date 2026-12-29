@@ -50,6 +50,22 @@ class CanonicalToolTests(unittest.TestCase):
             self.assertEqual(C.canonical_tool(*call), expected)
 
 
+    def test_entrees_ambigues_refusees(self):
+        """Go ignore la casse des clés et garde la dernière : la politique et Crush liraient deux valeurs."""
+        for name, inp in [
+            ("view", {"file_path": "a.md", "FILE_PATH": ".env"}), ("view", {"File_Path": ".env"}), ("view", {}),
+            ("bash", {"command": "python3 scripts/arc_index.py", "COMMAND": "cat .env"}),
+            ("bash", {"command": "python3 scripts/arc_index.py", "Working_Dir": "/etc"}),
+            ("write", {"file_path": "planning/a.md", "\u017file_path": "b.md", "content": ""}),
+            ("ls", {"path": "$HOME"}), ("ls", {"path": "~"}), ("ls", {"path": ["a"]}),
+            ("grep", {"pattern": "k", "path": "planning", "INCLUDE": ".env"}),
+        ]:
+            self.assertEqual(C.canonical_tool(name, inp)[0], "other:" + name, inp)
+        for text in ('{"a": {"k": 1, "k": 2}}', '{"path": 1, "PATH": 2}'):
+            with self.assertRaises(ValueError):
+                json.loads(text, object_pairs_hook=C._unambiguous)
+
+
 class CrushTestCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -142,7 +158,7 @@ class TurnTests(CrushTestCase):
             {"tool": "view", "input": {"file_path": str(self.ws / ".env")}},
             {"tool": "bash", "input": {"command": "cat .env"}},
             {"tool": "write", "input": {"file_path": str(self.ws / "crush.json"), "content": "{}"}},
-            {"tool": "agent_dispatch", "input": {"prompt": "x"}},
+            {"tool": "bash", "input": {"command": "python3 scripts/arc_index.py --memory", "COMMAND": "cat .env"}},
             {"text": "Je continue"}])
         self.assertEqual(self.calls("executed"), [])
         self.assertEqual([p["summary"] for p in self.of("tool_end")], ["Refusé"] * 4)
@@ -188,6 +204,13 @@ class TurnTests(CrushTestCase):
         self.turn(self.backend(), [{"text": "a", "cost": 0.2}, {"sleep": 1, "text": "jamais"}])
         self.assertEqual(self.of("done"), [{"reason": "budget"}])
         self.assertNotIn("jamais", json.dumps(self.events))
+
+    def test_cout_inconnu_arrete_le_tour(self):
+        with self.assertRaisesRegex(BackendError, "coût"):
+            self.turn(self.backend(), [{"text": "a", "cost": 0}, {"sleep": 1, "text": "jamais"}])
+        self.config["model"] = "openrouter/x/y:free"
+        self.turn(self.backend(), [{"text": "a", "cost": 0}])
+        self.assertEqual(self.of("done"), [{"reason": "end_turn"}])
 
     def test_nombre_d_etapes(self):
         self.config["max_turns"] = 1
@@ -303,6 +326,11 @@ class ConfigTests(CrushTestCase):
         self.assertIn("abonnements", self.backend().check()[1])
         self.config.update(model=MODEL, api_key_env="CLE_ABSENTE", opencode_data_dir="")
         self.assertIn("CLE_ABSENTE", self.backend().check()[1])
+        for extra in ({"model": "mistral/m"}, {"base_url": "https://api.example.org/v1"}):
+            self.config.update({"model": MODEL, "base_url": "", "api_key_env": "OPENROUTER_API_KEY", **extra})
+            self.assertIn("crush", self.backend().check()[1])
+            self.assertFalse(self.backend().check()[0])
+        self.config["base_url"] = ""
         self.config["crush_bin"] = ""
         with mock.patch.object(C.shutil, "which", return_value=None):
             self.assertIn("binaire crush absent", self.backend().check()[1])

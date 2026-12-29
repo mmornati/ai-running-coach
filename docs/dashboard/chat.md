@@ -80,7 +80,7 @@ flowchart LR
     C --> B{backend}
     B -->|claude| S[Claude Agent SDK]
     B -->|opencode| O[serveur OpenCode<br/>OpenRouter, DeepSeek…]
-    B -->|crush| K[serveur Crush<br/>mêmes modèles, moins de mémoire]
+    B -->|crush| K[serveur Crush<br/>OpenRouter, moins de mémoire]
     C --> W[(workspace)]
     C --> G[garmin-mcp]
     C -.->|approbation| T[ntfy → téléphone]
@@ -193,7 +193,7 @@ le chat le dit (« Crédit du fournisseur insuffisant (402) ») et s'arrête pro
 
 ## Machine à la mémoire limitée : le backend `crush`
 
-Avec OpenRouter ou une API compatible OpenAI, c'est OpenCode qui pilote le modèle. Il est gourmand : comptez
+Avec OpenRouter, c'est OpenCode qui pilote le modèle. Il est gourmand : comptez
 **800 Mo au pic, puis environ 700 Mo tant qu'il est ouvert**, par service de chat (le chat l'arrête après
 10 minutes sans message, puis le relance au suivant). Sur un serveur domestique
 partagé avec d'autres services, c'est beaucoup, et plusieurs serveurs OpenCode ouverts en même temps
@@ -236,7 +236,8 @@ dépense, et les préférences de confidentialité OpenRouter (`zdr`, `data_coll
 **Ce qui change** :
 
 - **pas de sous-agents** : le coach lit la fiche de l'agent (`agents/medical.md`…) et tient ce rôle lui-même ;
-- **pas d'abonnement** ChatGPT ni Copilot : une clé API, ou un modèle local ;
+- **OpenRouter ou un modèle local seulement** : ni abonnement ChatGPT ou Copilot, ni autre API (Crush n'en
+  connaîtrait pas le coût, et les plafonds de dépense ne protégeraient rien) ;
 - **les conversations ouvertes avec OpenCode restent lisibles**, mais le modèle n'en a plus le contexte : commencez
   une nouvelle conversation (idem au retour) ;
 - **au-delà d'environ 200 000 jetons**, Crush résume le début de la conversation ;

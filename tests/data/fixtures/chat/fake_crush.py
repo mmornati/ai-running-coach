@@ -103,7 +103,7 @@ def run(sid, run_id, prompt):
                 "content": step.get("output", "ok") if allowed else "Tool call blocked by hook. Reason: " + reason}))
             record("result", tool=step["tool"], allowed=allowed, reason=reason)
             message(sid, mid, "assistant", ("tool_call", call), ("finish", {"reason": "tool_use"}))
-        session["cost"] += step.get("cost", 0)
+        session["cost"] += step.get("cost", 0.001)
         session.update(prompt_tokens=100 + n, completion_tokens=10)
         publish("session", session)
     if sid in CANCELLED:
