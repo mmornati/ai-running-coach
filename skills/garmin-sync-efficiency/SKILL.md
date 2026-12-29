@@ -9,7 +9,7 @@ Garmin MCP responses are verbose JSON. Pulling wide date ranges or raw payloads 
 
 ## Shell in an unattended run
 
-An unattended run (`/garmin-daily-sync`) only allows Bash for **one** `python3 scripts/…` or `python3 skills/…` command per call, from the current directory (already the workspace). No `cd`, no chaining or pipes (`;`, `&&`, `|`), no `$?`, no heredoc, no `python3 -c`, no `cat`, `ls`, `head`, `date` or loop. Read a file with Read, list with Glob, search with Grep.
+An unattended run (`/garmin-daily-sync`) only allows Bash for **one** engine command per call, from the current directory (already the workspace), and only the commands this sync needs: `arc_index.py` (index, `--validate`, `splits`, `gear`, `gear-attribution`, `garmin-gear-status`, `equipment`, `decisions`, `hrv-baseline`, `sleep-debt`), `arc_guardrails.py`, `arc_weight_sync.py plan`, `arc_cycle.py mode`, `download_fit.py`, and the source-specific commands named below. Put the subcommand first, before any option. No `cd`, no chaining or pipes (`;`, `&&`, `|`), no `$?`, no heredoc, no `python3 -c`, no `cat`, `ls`, `head`, `date` or loop. Read a file with Read, list with Glob, search with Grep.
 
 A denied command refuses **that command, not Bash**. Never stop on it: use the dedicated tool, or split it into single `python3` calls, and carry on with the fetch. If a step really cannot run, finish the rest and name that step in your summary. Never ask to widen the permissions: the restriction is deliberate.
 

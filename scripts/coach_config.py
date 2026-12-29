@@ -66,10 +66,11 @@ def _same_folder(a: Path, b: Path) -> bool:
 def enforce_workspace_lock(workspace) -> Path:
     """Chemin résolu de `workspace`, refusé s'il diffère de `ARC_WORKSPACE` sous `ARC_LOCK_WORKSPACE=1` (#127).
 
-    `daily-sync.sh` pose ce verrou pour le runner LLM, qui peut lancer `python3 scripts/*` : sans lui,
+    `daily-sync.sh` pose ce verrou pour le runner LLM, qui peut lancer des scripts du moteur : sans lui,
     un `--workspace <autre>` ferait lire ou écrire le dossier d'un autre membre du foyer. Sans verrou
     (cas normal), ne fait que résoudre le chemin. NB : les options qui désignent directement un fichier
-    ou un dossier (`--db`, `--dir`, `--output-dir`, `--input`…) ne sont pas couvertes."""
+    ou un dossier (`--db`, `--dir`, `--output-dir`, `--input`…) ne sont pas couvertes ;
+    celles qui ÉCRIVENT passent par `check_sandbox_output`."""
     chosen = Path(workspace).expanduser().resolve()
     locked = locked_workspace()
     if locked is not None and not _same_folder(chosen, locked):
@@ -78,6 +79,42 @@ def enforce_workspace_lock(workspace) -> Path:
             f"{locked} (ARC_LOCK_WORKSPACE=1). Retirez --workspace ou utilisez celui de la synchronisation."
         )
     return chosen
+
+
+def in_llm_sandbox() -> bool:
+    """Vrai quand la commande vient du modèle d'un run non surveillé (`daily-sync.sh` pose
+    `ARC_LLM_SANDBOX=1` sur la seule commande du runner, jamais pour lui-même)."""
+    return os.environ.get("ARC_LLM_SANDBOX") == "1"
+
+
+class SandboxError(SystemExit):
+    """Action refusée sous `ARC_LLM_SANDBOX` : sortie non nulle, message français."""
+
+
+def refuse_in_sandbox(action: str) -> None:
+    if in_llm_sandbox():
+        raise SandboxError(f"ERREUR : {action} refusé depuis un run IA non surveillé (ARC_LLM_SANDBOX).")
+
+
+def check_sandbox_output(path, option: str, *extra) -> None:
+    """Sous `ARC_LLM_SANDBOX`, refuse un chemin de sortie hors des dossiers de données du workspace
+    (`DATA_DIRS`) ou des chemins exacts `extra`. Liens symboliques résolus : un lien posé dans un
+    dossier de données ne mène pas dehors, mais un dossier de données qui est un lien reste permis."""
+    if path is None or not in_llm_sandbox():
+        return
+    raw = os.environ.get("ARC_WORKSPACE", "").strip()
+    if not raw:
+        raise SandboxError(f"ERREUR : {option} refusé (ARC_LLM_SANDBOX sans ARC_WORKSPACE).")
+    workspace = Path(raw).expanduser().resolve()
+    target = Path(path).expanduser().resolve()
+    if any(target == Path(p).resolve() for p in extra):
+        return
+    for name in DATA_DIRS:
+        folder = (workspace / name).resolve()
+        if target == folder or folder in target.parents:
+            return
+    raise SandboxError(f"ERREUR : {option} refusé ({target}) — un run IA non surveillé n'écrit que dans les "
+                       f"dossiers de données du workspace ({', '.join(DATA_DIRS)}).")
 
 
 def read_json(path: Path) -> dict:

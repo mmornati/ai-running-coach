@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import io
+import re
 import subprocess
 import sys
 import unittest
@@ -135,6 +137,60 @@ class SyncToolsCliTest(unittest.TestCase):
     def test_unknown_kind_is_refused(self):
         proc = subprocess.run([sys.executable, str(SCRIPT), "erase", "garmin"], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 2)
+
+
+class SyncPythonCommandsTest(unittest.TestCase):
+    """Commandes Python du moteur permises au modèle pendant la synchronisation non surveillée."""
+
+    SKILLS = ("skills/garmin-daily-sync/SKILL.md", "skills/garmin-sync-efficiency/SKILL.md")
+    # Citées dans ces skills pour dire « jamais ici » ou « dans un terminal ».
+    NOT_FOR_THE_RUN = ("scripts/arc_coros_auth.py", "scripts/…")
+
+    @staticmethod
+    def _allowed(command: str) -> bool:
+        for rule in arc_sync_tools.python_allow_rules():
+            pattern = rule[len("Bash("):-1]
+            if fnmatch.fnmatchcase(command, pattern) or (pattern.endswith(" *") and command == pattern[:-2]):
+                return True
+        return False
+
+    def test_every_command_cited_by_the_sync_skills_is_allowed(self):
+        cited = set()
+        for rel in self.SKILLS:
+            text = re.sub(r"\s*\n[ \t]*(?:>[ \t]*)?", " ", (REPO / rel).read_text(encoding="utf-8"))
+            cited |= set(re.findall(r"`(python3 (?:scripts|skills)/[^`]+)`", text))
+        cited = {c for c in cited if not c.split()[1].startswith(self.NOT_FOR_THE_RUN)}
+        self.assertGreater(len(cited), 12)
+        self.assertEqual([c for c in sorted(cited) if not self._allowed(c)], [])
+
+    def test_verdict_and_cycle_commands_are_allowed(self):
+        for command in ("python3 scripts/arc_index.py", "python3 scripts/arc_index.py hrv-baseline",
+                        "python3 scripts/arc_index.py sleep-debt", "python3 scripts/arc_guardrails.py injury-risk",
+                        "python3 scripts/arc_cycle.py mode"):
+            self.assertTrue(self._allowed(command), command)
+
+    def test_dangerous_commands_are_not_allowed(self):
+        for command in ("python3 -c 'x'", "python3 activities/x.py", "python3 scripts/../activities/x.py",
+                        "python3 scripts/arc_engine_update.py --workspace . --sync -- sh",
+                        "python3 scripts/arc_notify.py send x", "python3 scripts/arc_llm_sync.py openai",
+                        "python3 scripts/arc_serve.py", "python3 scripts/arc_index.pyx",
+                        "python3 scripts/arc_index.py --db x", "python3 scripts/arc_index.py gear-career",
+                        "python3 scripts/arc_index.py plan-skeleton --write"):
+            self.assertFalse(self._allowed(command), command)
+
+    def test_every_engine_script_is_either_allowed_or_denied(self):
+        allowed = {script for script, _ in arc_sync_tools.SYNC_PYTHON_COMMANDS}
+        denied = {r[len("Bash(python3 "):-2] for r in arc_sync_tools.python_deny_rules()}
+        scripts = {p.relative_to(REPO).as_posix() for pattern in ("scripts/*.py", "skills/*/scripts/*.py")
+                   for p in REPO.glob(pattern)}
+        self.assertLessEqual(allowed, scripts, "script permis introuvable")
+        self.assertEqual(allowed | denied, scripts)
+        self.assertFalse(allowed & denied)
+
+    def test_rules_hold_in_a_comma_separated_list(self):
+        for rule in (arc_sync_tools.python_allow_rules() + arc_sync_tools.python_deny_rules()
+                     + arc_sync_tools.python_command_prefixes()):
+            self.assertNotIn(",", rule)
 
 
 if __name__ == "__main__":

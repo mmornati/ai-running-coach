@@ -23,6 +23,8 @@ Usage (un outil par ligne) :
   arc_sync_tools.py health-denied <source> [--deny-health]
   arc_sync_tools.py deny <source> [--deny-health]
   arc_sync_tools.py shell <source> [--deny-health]   # affectations bash pour daily-sync.sh
+
+Porte aussi les commandes Python du moteur permises à la synchronisation (SYNC_PYTHON_COMMANDS).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
+from pathlib import Path
 from typing import List
 
 # Préfixes d'un outil Garmin qui écrit (côté Garmin, ou un fichier local arbitraire).
@@ -120,6 +123,59 @@ COROS_HEALTH_TOOLS = (
 HEALTH_TOOLS = {"garmin": GARMIN_HEALTH_TOOLS, "coros": COROS_HEALTH_TOOLS}
 
 
+# Commandes Python du moteur permises pendant la synchronisation non surveillée : celles que citent
+# skills/garmin-daily-sync, skills/garmin-sync-efficiency et le bilan matinal (agents/coach.md,
+# agents/medical.md). (script, préfixes d'arguments permis) ; "" = le script sans argument, None =
+# tous les arguments. En ajouter une ici = l'ouvrir à une consigne injectée dans une donnée
+# synchronisée : jamais un script qui exécute une commande, écrit la configuration ou un service distant.
+SYNC_PYTHON_COMMANDS = (
+    ("scripts/arc_index.py", ("", "index", "--validate", "splits", "gear", "gear-attribution",
+                              "garmin-gear-status", "equipment", "decisions", "hrv-baseline", "sleep-debt")),
+    ("scripts/arc_guardrails.py", ("check", "day-advice", "injury-risk", "session-spike", "load-drift")),
+    ("scripts/arc_weight_sync.py", ("plan",)),
+    ("scripts/arc_openwearables.py", ("health-day",)),
+    ("scripts/arc_cycle.py", ("mode",)),
+    ("scripts/arc_coros_sleep.py", ("--date",)),
+    ("skills/fit-download/scripts/download_fit.py", None),
+)
+ENGINE = Path(__file__).resolve().parent.parent
+
+
+def python_allow_rules() -> List[str]:
+    """Règles `Bash(…)` de Claude Code. « commande * » (espace avant le joker) vaut aussi sans argument
+    et ne déborde pas sur un autre nom (`gear *` ne permet pas `gear-career`)."""
+    rules = []
+    for script, prefixes in SYNC_PYTHON_COMMANDS:
+        for prefix in (None,) if prefixes is None else prefixes:
+            if prefix == "":
+                rules.append(f"Bash(python3 {script})")
+            else:
+                rules.append(f"Bash(python3 {script}{' ' + prefix if prefix else ''} *)")
+    return rules
+
+
+def python_deny_rules(engine: Path = ENGINE) -> List[str]:
+    """Refus nommé de tout autre script du moteur. Nécessaire en plus de la liste permise : les réglages
+    du workspace (`.claude/settings.json`, posés par install.sh pour les sessions interactives)
+    s'AJOUTENT à `--allowedTools` et permettent d'autres scripts ; seul un refus prime sur eux."""
+    allowed = {script for script, _ in SYNC_PYTHON_COMMANDS}
+    scripts = sorted(p.relative_to(engine).as_posix()
+                     for pattern in ("scripts/*.py", "skills/*/scripts/*.py") for p in engine.glob(pattern))
+    return [f"Bash(python3 {s}*)" for s in scripts if s not in allowed]
+
+
+def python_command_prefixes() -> List[str]:
+    """Préfixes de commande pour Gemini, qui ne sait pas dire « sans argument » : un script permis
+    sans argument l'est alors en entier (ses options dangereuses restent refusées sous ARC_LLM_SANDBOX)."""
+    out = []
+    for script, prefixes in SYNC_PYTHON_COMMANDS:
+        if prefixes is None or "" in prefixes:
+            out.append(f"python3 {script}")
+        else:
+            out += [f"python3 {script} {prefix}" for prefix in prefixes]
+    return out
+
+
 def write_tools(source: str) -> List[str]:
     """Outils d'écriture d'une source. intervals : noms `icu_` du serveur épinglé, puis anciens
     noms sans préfixe (installation pas encore mise à jour). Source inconnue : rien."""
@@ -184,7 +240,12 @@ def shell_assignments(source: str, deny_health: bool) -> List[str]:
         "SYNC_STRAVA_WRITE_TOOLS": write_tools("strava"),
         "SYNC_COROS_WRITE_TOOLS": write_tools("coros"),
     }
-    return [f"{name}={shlex.quote(' '.join(tools))}" for name, tools in values.items()]
+    lines = [f"{name}={shlex.quote(' '.join(tools))}" for name, tools in values.items()]
+    # Ces valeurs contiennent des espaces : séparées par des virgules (format de --allowedTools).
+    for name, rules in (("SYNC_PYTHON_ALLOW", python_allow_rules()), ("SYNC_PYTHON_DENY", python_deny_rules()),
+                        ("SYNC_PYTHON_PREFIXES", python_command_prefixes())):
+        lines.append(f"{name}={shlex.quote(','.join(rules))}")
+    return lines
 
 
 def main(argv: list | None = None) -> int:

@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from arc_runtime import (ConfigError, config_paths, err, log, ok,  # noqa: E402
                          resolve_workspace, section, warn)
-from coach_config import set_toml_key  # noqa: E402
+from coach_config import refuse_in_sandbox, set_toml_key  # noqa: E402
 
 DEFAULT_URL = "https://ntfy.sh"
 DEFAULT_TOKEN_FILE = "~/.config/ai-running-coach/ntfy.token"
@@ -365,6 +365,10 @@ def build_setup_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list] = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     command, rest = (argv[0], argv[1:]) if argv else ("", [])
+    if command in ("send", "setup"):
+        # daily-sync.sh notifie lui-même, hors du sandbox : le modèle n'a jamais à envoyer un message
+        # ni à changer de serveur ntfy (le résumé de santé partirait ailleurs).
+        refuse_in_sandbox(f"arc_notify.py {command}")
     try:
         if command == "send":
             return cmd_send(parse_send(rest))

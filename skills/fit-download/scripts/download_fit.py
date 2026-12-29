@@ -1033,6 +1033,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="Avec --refresh-dynamics : n'écrit rien")
     ap.add_argument("-v", "--verbose", action="store_true", help="Avec --refresh-dynamics : liste aussi les id à jour")
     args = ap.parse_args(argv)
+    from coach_config import check_sandbox_output, refuse_in_sandbox  # noqa: E402 (sys.path déjà préparé en tête)
+    check_sandbox_output(args.output_dir, "--output-dir")
+    if args.python:
+        refuse_in_sandbox("--python (interpréteur au choix)")
 
     source = args.source or _configured_source()
     if args.python and source not in ("strava", "coros"):

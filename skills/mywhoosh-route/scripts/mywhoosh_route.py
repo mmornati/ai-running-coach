@@ -566,6 +566,11 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(func=cmd_suggest)
 
     args = ap.parse_args(argv)
+    if args.cmd in ("fetch", "schedule"):
+        # Écrivent un jeton/catalogue à un chemin libre, ou le calendrier MyWhoosh.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+        from coach_config import refuse_in_sandbox
+        refuse_in_sandbox(f"mywhoosh_route.py {args.cmd}")
     return args.func(args)
 
 

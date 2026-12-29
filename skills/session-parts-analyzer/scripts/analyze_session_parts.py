@@ -43,6 +43,7 @@ from typing import Iterable, List, Optional, Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import arc_climb  # noqa: E402
 import arc_samples  # noqa: E402
+from coach_config import check_sandbox_output  # noqa: E402
 
 # Résolution des échantillons passés au détecteur de montées — celle de l'index
 # (`arc_samples.DEFAULT_RESOLUTION_S`), pour des bornes identiques à #46/#49.
@@ -747,6 +748,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    check_sandbox_output(args.output, "--output")
+    check_sandbox_output(args.json_out, "--json")
     cfg = dict(DEFAULTS)
     cfg["stride_speed_threshold_kmh"] = args.stride_threshold
     cfg["stride_recovery_speed_kmh"] = args.recovery_threshold

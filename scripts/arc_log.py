@@ -1188,6 +1188,8 @@ def main(argv=None) -> int:
     parser.add_argument("--output", type=Path, default=None, help="Fichier JSON de sortie (défaut : stdout)")
     parser.add_argument("--workspace", default=None, help="Racine du workspace (défaut : résolution standard)")
     args = parser.parse_args(argv)
+    from coach_config import check_sandbox_output
+    check_sandbox_output(args.output, "--output")
 
     raw = args.input.read_text(encoding="utf-8") if args.input else sys.stdin.read()
     try:

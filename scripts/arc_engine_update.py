@@ -113,6 +113,11 @@ def update_engine(archive: Path, engine: Path, workspace: Path, args: list[str])
 
 
 def main() -> int:
+    # `--sync -- <commande>` exécute n'importe quoi et `--archive` remplace le moteur : jamais pour le
+    # modèle d'un run non surveillé (daily-sync.sh pose ARC_LLM_SANDBOX sur la seule commande du runner).
+    if os.environ.get("ARC_LLM_SANDBOX") == "1":
+        print("arc_engine_update : refusé depuis un run IA non surveillé (ARC_LLM_SANDBOX).", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", required=True, type=Path)
     parser.add_argument("--sync", action="store_true")
