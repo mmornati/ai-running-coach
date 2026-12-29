@@ -75,7 +75,7 @@ fi
 # Variables : SYNC_WRITE_TOOLS, SYNC_READ_TOOLS, SYNC_HEALTH_DENIED_TOOLS, SYNC_DENY_TOOLS (source
 # configurée), SYNC_GARMIN_WRITE_PREFIXES et les écritures nommées de chaque serveur
 # (SYNC_GARMIN/INTERVALS/STRAVA/COROS_WRITE_TOOLS) ; commandes Python du moteur, séparées par des
-# virgules : SYNC_PYTHON_ALLOW, SYNC_PYTHON_DENY, SYNC_PYTHON_PREFIXES.
+# virgules : SYNC_PYTHON_ALLOW, SYNC_PYTHON_DENY, SYNC_PYTHON_PREFIXES ; écritures de fichiers : SYNC_EDIT_ALLOW.
 _sync_tools_args=(shell "$SOURCE")
 [[ "$SYNC_DENY_GARMIN_HEALTH" -eq 0 && "$SYNC_DENY_COROS_HEALTH" -eq 0 ]] || _sync_tools_args+=(--deny-health)
 _sync_tools_env="$(python3 "$ARC_ENGINE_ROOT/scripts/arc_sync_tools.py" "${_sync_tools_args[@]}")" \
@@ -213,10 +213,12 @@ mkdir -p "$LOG_DIR"
 #   - Python : seulement les commandes dont la synchronisation a besoin (liste explicite de
 #     scripts/arc_sync_tools.py : SYNC_PYTHON_COMMANDS), jamais un joker de dossier, `python3 -c …`
 #     ni un fichier écrit ailleurs pendant le run.
-#   - Écriture refusée sur ces mêmes scripts, sur les skills et sur la configuration MCP/IDE
+#   - Écriture permise seulement dans les dossiers de données (SYNC_EDIT_ALLOW), et refusée
+#     explicitement sur ces mêmes scripts, sur les skills, sur la configuration du coach et sur celle
+#     du MCP/IDE : ce refus prime sur une règle plus large des réglages de l'utilisateur
 #     (une règle `Edit(…)` couvre tous les outils d'écriture de fichiers, Write compris).
 PYTHON_TOOLS="$SYNC_PYTHON_ALLOW"
-PROTECTED_PATHS="Edit(scripts/**),Edit(skills/**),Edit(local/skills/**),Edit(local/agents/**),Edit(.claude/**),Edit(.mcp.json)"
+PROTECTED_PATHS="Edit(scripts/**),Edit(skills/**),Edit(local/skills/**),Edit(local/agents/**),Edit(config/**),Edit(.claude/**),Edit(.mcp.json)"
 #   - Tous les autres scripts du moteur : refusés par leur nom, car les règles allow du
 #     `.claude/settings.json` du workspace (sessions interactives) s'ajoutent à --allowedTools.
 #     Les actions dangereuses (exécuter une commande, écrire la configuration, notifier, servir,
@@ -230,7 +232,7 @@ if [[ "$SOURCE" == "coros" ]]; then
     # install.sh --source coros). Lecture seule à deux niveaux : le relais refuse lui-même toute
     # écriture (ARC_HEADLESS, COROS_READ_ONLY), et ses 7 outils d'écriture sont retirés par leur nom
     # (liste partagée : scripts/arc_sync_tools.py). Pas de leanproxy (garmin uniquement).
-    CLAUDE_TOOLS="mcp__coros,Agent,Task,Skill,Read,Write,Edit,Glob,Grep,$PYTHON_TOOLS"
+    CLAUDE_TOOLS="mcp__coros,Agent,Task,Skill,Read,Glob,Grep,$SYNC_EDIT_ALLOW,$PYTHON_TOOLS"
     CLAUDE_DISALLOWED=""
     for _tool in $SYNC_COROS_WRITE_TOOLS $SYNC_HEALTH_DENIED_TOOLS; do
         CLAUDE_DISALLOWED+="mcp__coros__${_tool},"
@@ -245,7 +247,7 @@ elif [[ "$SOURCE" == "strava" ]]; then
     # explicitement les trois outils qui agissent — `connect-strava` (ouvre un navigateur et un
     # port local : personne pour répondre en headless), `disconnect-strava` (efface les jetons) et
     # `star-segment` (ÉCRITURE côté Strava). Pas de leanproxy (garmin uniquement).
-    CLAUDE_TOOLS="mcp__strava,Agent,Task,Skill,Read,Write,Edit,Glob,Grep,$PYTHON_TOOLS"
+    CLAUDE_TOOLS="mcp__strava,Agent,Task,Skill,Read,Glob,Grep,$SYNC_EDIT_ALLOW,$PYTHON_TOOLS"
     CLAUDE_DISALLOWED="mcp__strava__connect-strava,mcp__strava__disconnect-strava,mcp__strava__star-segment"
     CLAUDE_DISALLOWED+=",$PROTECTED_PATHS"
     SOURCE_LABEL="Strava"
@@ -256,7 +258,7 @@ elif [[ "$SOURCE" == "intervals" ]]; then
     # outils), délégation au coach (Agent/Task), skills, lecture/écriture des
     # MD, scripts Python du projet. Rien d'autre. Pas de leanproxy : passerelle
     # garmin uniquement (install.sh refuse déjà --use-leanproxy + --source intervals).
-    CLAUDE_TOOLS="mcp__intervals,Agent,Task,Skill,Read,Write,Edit,Glob,Grep,$PYTHON_TOOLS"
+    CLAUDE_TOOLS="mcp__intervals,Agent,Task,Skill,Read,Glob,Grep,$SYNC_EDIT_ALLOW,$PYTHON_TOOLS"
     # #165 : même règle que pour Garmin — le run headless n'écrit JAMAIS côté intervals.icu
     # (personne ne peut confirmer). `mcp__intervals` autorise tout le serveur : on retire
     # ses outils d'écriture (annotation `readOnlyHint: False` dans server.py du fork
@@ -281,7 +283,7 @@ else
     # Outils autorisés en mode non interactif : serveur MCP garmin (tous ses outils),
     # délégation au coach (Agent/Task), skills, lecture/écriture des MD, scripts
     # Python du projet. Rien d'autre.
-    CLAUDE_TOOLS="mcp__garmin,mcp__leanproxy,Agent,Task,Skill,Read,Write,Edit,Glob,Grep,$PYTHON_TOOLS"
+    CLAUDE_TOOLS="mcp__garmin,mcp__leanproxy,Agent,Task,Skill,Read,Glob,Grep,$SYNC_EDIT_ALLOW,$PYTHON_TOOLS"
     # #133 : la synchronisation headless ne doit JAMAIS écrire côté Garmin (personne ne peut
     # confirmer) — ni matériel, ni séance planifiée, ni parcours (le skill l'interdit déjà :
     # « jamais d'écriture de plan ni de push ici »). `mcp__garmin` autorise tous les outils du
@@ -773,8 +775,10 @@ build_command() {
     case "$RUNNER" in
         claude)
             have claude || [[ "$DRY_RUN" -eq 1 ]] || die "claude introuvable — installez Claude Code : curl -fsSL https://claude.ai/install.sh | bash"
+            # dontAsk : tout ce qu'aucune règle ne permet est refusé. Pas acceptEdits, qui approuve
+            # toute écriture dans le workspace, ainsi que rm, mv, cp et sed.
             CMD=(claude -p "/garmin-daily-sync ($SYNC_ARGS)"
-                 --permission-mode acceptEdits
+                 --permission-mode dontAsk
                  --allowedTools "$CLAUDE_TOOLS")
             if [[ -n "$CLAUDE_DISALLOWED" ]]; then
                 CMD+=(--disallowedTools "$CLAUDE_DISALLOWED")
@@ -804,10 +808,18 @@ build_command() {
             # minimales : lecture/écriture des MD, scripts Python du projet et source sportive.
             # `--allow-tool=<serveur>` autorise TOUT le serveur : ses outils d'écriture sont
             # refusés un par un (`--deny-tool` prime toujours sur `--allow-tool`).
+            # LIMITES (référence de Copilot CLI, « Tool permission patterns », lue le 29 décembre 2026) :
+            #   - `shell(python3:*)` permet `python3 -c …`. La doc ne montre `:*` qu'après une commande
+            #     d'un seul mot (`git:*`) ; rien ne dit que `shell(python3 scripts/x.py:*)` est reconnu,
+            #     donc SYNC_PYTHON_COMMANDS n'est pas appliquée ici.
+            #   - `write(CHEMIN)` ne prend pas de joker en refus : on refuse les fichiers de
+            #     configuration un par un. `python3 -c` peut encore les écrire.
             CMD=(env GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP=true
                  copilot -p "$(skill_prompt)" -s --no-ask-user
                  --allow-tool=read --allow-tool=write
-                 '--allow-tool=shell(python3:*)' "--allow-tool=$MCP_SERVER_NAME")
+                 '--allow-tool=shell(python3:*)' "--allow-tool=$MCP_SERVER_NAME"
+                 '--deny-tool=write(config/workspace.user.toml)' '--deny-tool=write(config/workspace.toml)'
+                 '--deny-tool=write(.mcp.json)')
             local _tool
             for _tool in $SYNC_DENY_TOOLS; do
                 CMD+=("--deny-tool=$MCP_SERVER_NAME($_tool)")

@@ -100,6 +100,32 @@ class TestDataSourceAwareTools(InstallAsserts):
                              "Bash(python3 scripts/coach_config.py*)"):
                     self.assertOutputContains(proc, rule)
 
+    def test_headless_run_only_writes_the_data_folders(self):
+        """`Write`/`Edit` nus valent aussi hors du workspace, et acceptEdits approuve toute écriture dedans."""
+        for source in (None, "intervals", "strava", "coros"):
+            with self.subTest(source=source), Sandbox() as sb:
+                ws = self._workspace(sb, source)
+                proc = sb.script("daily-sync.sh", "--dry-run", ARC_WORKSPACE=str(ws))
+                self.assertSucceeded(proc)
+                self.assertOutputContains(proc, "--permission-mode dontAsk")
+                # Le dry-run affiche la commande sans guillemets : découpage sur les options.
+                allowed, rest = proc.stdout.split("--allowedTools ", 1)[1].split(" --disallowedTools ", 1)
+                allowed, denied = allowed.split(","), rest.split(" --output-format", 1)[0].split(",")
+                writes = {r for r in allowed if r.startswith(("Edit", "Write", "NotebookEdit"))}
+                self.assertEqual(writes, {
+                    "Edit(activities/**)", "Edit(medical/**)", "Edit(nutrition/**)", "Edit(planning/**)",
+                    "Edit(rapports/**)", "Edit(gear/**)", "Edit(.arc/get_gear_response.json)"})
+                self.assertIn("Edit(config/**)", denied)
+                self.assertTrue(all(r.startswith("Bash(python3 ") for r in allowed if r.startswith("Bash")))
+
+    def test_copilot_denies_writing_the_configuration(self):
+        with Sandbox() as sb:
+            ws = self._runner_workspace(sb, None, "copilot")
+            proc = sb.script("daily-sync.sh", "--dry-run", ARC_WORKSPACE=str(ws))
+            self.assertSucceeded(proc)
+            for path in ("config/workspace.user.toml", "config/workspace.toml", ".mcp.json"):
+                self.assertOutputContains(proc, f"--deny-tool=write({path})")
+
     def test_intervals_source_forbids_every_write_tool_in_headless_runs(self):
         """#165 : `mcp__intervals` autorise tout le serveur ; chaque outil `icu_*` qui n'est pas
         une lecture (`icu_get_`/`icu_search_`/`icu_list_`) est retiré — écritures ET
