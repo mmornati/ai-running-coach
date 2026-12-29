@@ -80,6 +80,7 @@ flowchart LR
     C --> B{backend}
     B -->|claude| S[Claude Agent SDK]
     B -->|opencode| O[serveur OpenCode<br/>OpenRouter, DeepSeek…]
+    B -->|crush| K[serveur Crush<br/>mêmes modèles, moins de mémoire]
     C --> W[(workspace)]
     C --> G[garmin-mcp]
     C -.->|approbation| T[ntfy → téléphone]
@@ -189,6 +190,63 @@ pas été mesuré (environ deux fois le prix de Haiku par jeton). Les plafonds p
 pour le chat, 0,50 €/jour pour la synchronisation, 1 € par tour — laissent une large marge avec
 DeepSeek v4.1 Flash. Fixez aussi une limite de crédit chez OpenRouter : quand elle est atteinte,
 le chat le dit (« Crédit du fournisseur insuffisant (402) ») et s'arrête proprement.
+
+## Machine à la mémoire limitée : le backend `crush`
+
+Avec OpenRouter ou une API compatible OpenAI, c'est OpenCode qui pilote le modèle. Il est gourmand : comptez
+**800 Mo au pic, puis environ 700 Mo tant qu'il est ouvert**, par service de chat (le chat l'arrête après
+10 minutes sans message, puis le relance au suivant). Sur un serveur domestique
+partagé avec d'autres services, c'est beaucoup, et plusieurs serveurs OpenCode ouverts en même temps
+peuvent saturer la mémoire et figer la machine.
+
+[Crush](https://github.com/charmbracelet/crush) fait le même travail dans un programme Go bien plus petit.
+Mesures du 29 décembre 2026 sur un mini-PC Intel N100, dans des conteneurs jetables, avec un faux modèle et le même
+scénario (9 messages, 180 lectures de fichiers) :
+
+| | OpenCode 1.18.35 | Crush 1.2.1 |
+|---|---|---|
+| Mémoire au pic | 830 à 838 Mo | **148 à 151 Mo** |
+| Mémoire entre deux messages | 674 à 728 Mo | 144 à 150 Mo |
+| Processeur consommé | 50 à 51 s | 9 à 10 s |
+| Tient dans un conteneur limité à 256 Mo | non | oui |
+
+Crush, lui, reste ouvert entre les conversations. `garmin-mcp` s'y ajoute dans les deux cas (environ 75 Mo), ainsi que le service de chat (environ 40 Mo).
+
+!!! warning "Option expérimentale"
+    OpenCode reste le choix par défaut. Crush a été essayé avec un seul modèle (DeepSeek v4.1 Flash), sur des données
+    fictives : 13 scénarios réussis sur 16 à travers ce backend. OpenCode en avait réussi 14 sur 16, mais lancé
+    directement, sans la politique de permissions du chat : la comparaison n'est qu'indicative.
+
+Pour l'activer, installez Crush **1.2.1** (`brew install charmbracelet/tap/crush`, ou l'archive de la
+[page des versions](https://github.com/charmbracelet/crush/releases) ; l'image du conteneur l'embarque), puis dans
+`config/workspace.user.toml` :
+
+```toml
+[chat]
+backend = "crush"          # revenir en arrière : "opencode"
+```
+
+Le modèle, la clé et les budgets ne changent pas. Redémarrez le chat : `scripts/coach-chat.sh restart`, ou
+`docker restart` du conteneur.
+
+**Ce qui ne change pas** : la politique de permissions, les cartes d'approbation, l'arrêt d'un tour, les plafonds de
+dépense, et les préférences de confidentialité OpenRouter (`zdr`, `data_collection`) du modèle dans le
+`opencode.json` du workspace, reprises à chaque requête.
+
+**Ce qui change** :
+
+- **pas de sous-agents** : le coach lit la fiche de l'agent (`agents/medical.md`…) et tient ce rôle lui-même ;
+- **pas d'abonnement** ChatGPT ni Copilot : une clé API, ou un modèle local ;
+- **les conversations ouvertes avec OpenCode restent lisibles**, mais le modèle n'en a plus le contexte : commencez
+  une nouvelle conversation (idem au retour) ;
+- **au-delà d'environ 200 000 jetons**, Crush résume le début de la conversation ;
+- le chat **refuse de démarrer** si le workspace ou son dépôt git contient une configuration Crush
+  (`crush.json`, `.crush.json`, `crushrc`, `.crushrc`, `.crush/plugins`) : Crush la fusionnerait avec celle du coach, et
+  pourrait contourner les permissions ;
+- la synchronisation automatique (`[sync]`) n'est pas concernée : elle garde son propre exécuteur ;
+- Crush est publié sous licence FSL-1.1-MIT (code source disponible, MIT après deux ans), pas sous une licence libre.
+
+Journal du serveur : `.arc/chat/crush/server.log` dans le workspace.
 
 ## Installer
 
@@ -351,8 +409,8 @@ Ce que le service vérifie à chaque requête, en plus du SSO :
 Si le tableau de bord tourne déjà en conteneur derrière Traefik
 ([Derrière un reverse proxy](docker.md)), le chat peut l'y rejoindre : même projet compose,
 même réseau Traefik, routes déclarées par **labels** — plus de service systemd sur l'hôte ni
-de fichier de configuration dynamique. Backend `opencode` uniquement (OpenRouter ou API
-compatible OpenAI) ; l'image embarque OpenCode et garmin-mcp.
+de fichier de configuration dynamique. Backends `opencode` et `crush` uniquement (OpenRouter ou API
+compatible OpenAI) ; l'image embarque OpenCode, Crush et garmin-mcp.
 
 Dans `deploy/dashboard/.env`, en plus des variables du tableau de bord :
 
@@ -528,6 +586,7 @@ d'OpenCode recopiés dans un fichier — échanges compris, à supprimer après 
 | « Hôte non autorisé » | `allowed_hosts` / `public_url` ne correspondent pas à l'adresse utilisée |
 | Pas de notification d'approbation | `[notifications]` non configuré, ou `public_url` vide (pas de boutons) |
 | « paquet claude-agent-sdk absent » ou « claude-agent-sdk X < 0.2.121 » (avis GHSA-h4mw-j7qp-8mwm : injection d'arguments par `resume`, corrigé en 0.2.121) | `pip install -U 'claude-agent-sdk>=0.2.121'` dans le Python du service |
+| « binaire crush absent » ou « … modifierait les permissions du chat » | voir [le backend `crush`](#machine-a-la-memoire-limitee-le-backend-crush) |
 | Budget atteint dès le matin | augmenter `daily_budget_eur`, ou passer à un modèle moins cher |
 | « Connexion ChatGPT absente » / « expirée ou refusée » (ou GitHub Copilot) | `python3 scripts/arc_llm.py login chatgpt` (ou `copilot`), dans un terminal : le chat ne lance jamais de connexion |
 | « Votre offre ChatGPT n'inclut pas cet usage (usage_not_included) » | l'offre Free n'est pas acceptée : ChatGPT Plus ou Pro |

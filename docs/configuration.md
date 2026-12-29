@@ -690,9 +690,9 @@ défaut. Installé par `./install.sh --chat` (`scripts/coach-chat.sh`).
 | Clé | Effet |
 |---|---|
 | `enabled` | `false` (défaut) \| `true`. |
-| `backend` | `"claude"` (Claude Agent SDK, `pip install -U 'claude-agent-sdk>=0.2.121'`) \| `"opencode"` (OpenRouter, OpenAI, Mistral, Ollama…). |
-| `model` | Défaut `claude-sonnet-5-5`. Backend `opencode` : `fournisseur/modèle`. |
-| `base_url` | Backend `opencode` + API compatible OpenAI autre qu'OpenRouter. |
+| `backend` | `"claude"` (Claude Agent SDK, `pip install -U 'claude-agent-sdk>=0.2.121'`) \| `"opencode"` (OpenRouter, OpenAI, Mistral, Ollama…) \| `"crush"` (mêmes modèles, environ cinq fois moins de mémoire, expérimental : [détails](dashboard/chat.md#machine-a-la-memoire-limitee-le-backend-crush)). |
+| `model` | Défaut `claude-sonnet-5-5`. Backends `opencode` et `crush` : `fournisseur/modèle`. |
+| `base_url` | Backends `opencode` et `crush` + API compatible OpenAI autre qu'OpenRouter. |
 | `api_key_env` | Nom de la variable de `llm.env` (défaut `ANTHROPIC_API_KEY`). Vide avec un abonnement ChatGPT/Copilot. |
 | `opencode_data_dir` | Magasin d'authentification OpenCode dédié au coach, utilisé comme `XDG_DATA_HOME` par le chat ([voir plus bas](#chat-et-sync-sur-un-abonnement-chatgpt-ou-copilot)). Vide ou absent (défaut) = chat isolé sous `.arc/chat/opencode/xdg`, comme avant. |
 | `port`, `listen` | Port (8766) et interface d'écoute (`127.0.0.1`). |
