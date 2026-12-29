@@ -83,8 +83,17 @@ class TestDataSourceAwareTools(InstallAsserts):
                 proc = sb.script("daily-sync.sh", "--dry-run", ARC_WORKSPACE=str(ws))
                 self.assertSucceeded(proc)
                 self.assertOutputLacks(proc, "Bash(python3:*)")
-                self.assertOutputContains(proc, "Bash(python3 scripts/*)")
-                self.assertOutputContains(proc, "Bash(python3 skills/*)")
+                # Aucun joker de dossier : la liste explicite de scripts/arc_sync_tools.py.
+                self.assertOutputLacks(proc, "Bash(python3 scripts/*)")
+                self.assertOutputLacks(proc, "Bash(python3 skills/*)")
+                allowed, denied = proc.stdout.split("--disallowedTools", 1)
+                for rule in ("Bash(python3 scripts/arc_index.py)", "Bash(python3 scripts/arc_guardrails.py day-advice *)",
+                             "Bash(python3 skills/fit-download/scripts/download_fit.py *)"):
+                    self.assertIn(rule, allowed.replace("\\", ""))
+                for script in ("arc_engine_update", "arc_notify", "arc_llm_sync", "arc_serve", "arc_log",
+                               "garmin_gear_backfill"):
+                    self.assertNotIn(f"{script}.py", allowed)
+                    self.assertIn(f"Bash(python3 scripts/{script}.py*)", denied.replace("\\", ""))
                 self.assertOutputContains(proc, "--disallowedTools")
                 for rule in ("Edit(scripts/**)", "Edit(skills/**)", "Edit(.claude/**)", "Edit(.mcp.json)",
                              "Bash(python3 *..*)", "Bash(python3 scripts/arc_llm.py*)",
@@ -152,6 +161,19 @@ class TestDataSourceAwareTools(InstallAsserts):
             self.assertSucceeded(proc)
             self.assertOutputContains(proc, "GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP=true")
             self.assertOutputContains(proc, "--allow-tool=garmin")
+
+    def test_gemini_shell_is_the_explicit_command_list(self):
+        with Sandbox() as sb:
+            ws = self._runner_workspace(sb, "garmin", "gemini")
+            (ws / ".gemini").mkdir()
+            (ws / ".gemini/settings.json").write_text('{"mcpServers":{"garmin":{"command":"x"}}}')
+            proc = sb.script("daily-sync.sh", "--dry-run", ARC_WORKSPACE=str(ws))
+            self.assertSucceeded(proc)
+            for broad in ("run_shell_command(python3 scripts/)", "run_shell_command(python3 skills/)", "arc_notify"):
+                self.assertOutputLacks(proc, broad)
+            for command in ("scripts/arc_index.py", "scripts/arc_guardrails.py day-advice",
+                            "skills/fit-download/scripts/download_fit.py"):
+                self.assertOutputContains(proc, f"run_shell_command(python3 {command})")
 
     def test_gemini_headless_config_removes_remote_writes(self):
         with Sandbox() as sb:

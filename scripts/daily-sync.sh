@@ -74,7 +74,8 @@ fi
 # Un échec arrête la synchronisation : sans ces listes, aucun refus d'écriture ne serait posé.
 # Variables : SYNC_WRITE_TOOLS, SYNC_READ_TOOLS, SYNC_HEALTH_DENIED_TOOLS, SYNC_DENY_TOOLS (source
 # configurée), SYNC_GARMIN_WRITE_PREFIXES et les écritures nommées de chaque serveur
-# (SYNC_GARMIN/INTERVALS/STRAVA/COROS_WRITE_TOOLS).
+# (SYNC_GARMIN/INTERVALS/STRAVA/COROS_WRITE_TOOLS) ; commandes Python du moteur, séparées par des
+# virgules : SYNC_PYTHON_ALLOW, SYNC_PYTHON_DENY, SYNC_PYTHON_PREFIXES.
 _sync_tools_args=(shell "$SOURCE")
 [[ "$SYNC_DENY_GARMIN_HEALTH" -eq 0 && "$SYNC_DENY_COROS_HEALTH" -eq 0 ]] || _sync_tools_args+=(--deny-health)
 _sync_tools_env="$(python3 "$ARC_ENGINE_ROOT/scripts/arc_sync_tools.py" "${_sync_tools_args[@]}")" \
@@ -100,7 +101,7 @@ NOTIFY=(python3 "$ARC_ENGINE_ROOT/scripts/arc_notify.py" send)
 # (arc_update_check.py --hook) se tait en headless ; la notification dédiée
 # (check_update_notice) s'en charge.
 export ARC_HEADLESS=1
-# Le runner peut lancer `python3 scripts/*` : verrouillé sur CE workspace (#127), un `--workspace <autre>`
+# Le runner peut lancer des scripts du moteur : verrouillé sur CE workspace (#127), un `--workspace <autre>`
 # (dossier d'un autre membre du foyer) est refusé par coach_setup.workspace_root et lib/config.sh.
 export ARC_WORKSPACE ARC_LOCK_WORKSPACE=1
 
@@ -209,23 +210,21 @@ mkdir -p "$LOG_DIR"
 # Durcissement du run non surveillé : une consigne injectée dans une donnée synchronisée
 # (nom d'activité, description d'événement, fichier tiré par `git pull`) ne doit pas pouvoir
 # exécuter du Python arbitraire ni réécrire ce que cron exécutera ensuite.
-#   - Python : seulement les scripts du moteur (`scripts/`, `skills/*/scripts/`), jamais
-#     `python3 -c …` ni un fichier écrit ailleurs pendant le run.
+#   - Python : seulement les commandes dont la synchronisation a besoin (liste explicite de
+#     scripts/arc_sync_tools.py : SYNC_PYTHON_COMMANDS), jamais un joker de dossier, `python3 -c …`
+#     ni un fichier écrit ailleurs pendant le run.
 #   - Écriture refusée sur ces mêmes scripts, sur les skills et sur la configuration MCP/IDE
 #     (une règle `Edit(…)` couvre tous les outils d'écriture de fichiers, Write compris).
-PYTHON_TOOLS="Bash(python3 scripts/*),Bash(python3 skills/*)"
+PYTHON_TOOLS="$SYNC_PYTHON_ALLOW"
 PROTECTED_PATHS="Edit(scripts/**),Edit(skills/**),Edit(local/skills/**),Edit(local/agents/**),Edit(.claude/**),Edit(.mcp.json)"
-#   - Scripts du moteur qui exécutent une commande ou écrivent un fichier quelconque
-#     (`arc_llm.py with-lock`, sous-commandes d'écriture de `coach_config.py`, installation) :
-#     refusés par leur nom ici, et par eux-mêmes sous ARC_LLM_SANDBOX (posé sur la commande du
-#     runner, voir run_sync) quelle que soit l'écriture du chemin. `arc_coros_auth.py` n'a que
-#     le refus intégré (login sous ARC_HEADLESS, logout sous ARC_LLM_SANDBOX).
+#   - Tous les autres scripts du moteur : refusés par leur nom, car les règles allow du
+#     `.claude/settings.json` du workspace (sessions interactives) s'ajoutent à --allowedTools.
+#     Les actions dangereuses (exécuter une commande, écrire la configuration, notifier, servir,
+#     écrire hors des dossiers de données) sont aussi refusées par les scripts eux-mêmes sous
+#     ARC_LLM_SANDBOX (posé sur la commande du runner, voir run_sync), quel que soit l'exécuteur.
 #   - `..` dans une commande Python : `python3 scripts/../activities/x.py` correspond au motif
-#     `scripts/*` alors que le modèle peut écrire dans activities/.
-PROTECTED_PATHS+=",Bash(python3 *..*)"
-for _script in arc_llm coach_config coach_setup; do
-    PROTECTED_PATHS+=",Bash(python3 scripts/${_script}.py*)"
-done
+#     `scripts/*` (règle posée à la main) alors que le modèle peut écrire dans activities/.
+PROTECTED_PATHS+=",Bash(python3 *..*),$SYNC_PYTHON_DENY"
 if [[ "$SOURCE" == "coros" ]]; then
     # Source COROS (#168) : relais du MCP officiel (nom « coros », scripts/arc_coros_mcp.py,
     # install.sh --source coros). Lecture seule à deux niveaux : le relais refuse lui-même toute
@@ -490,7 +489,7 @@ opencode_config_json() {
 # de l'utilisateur n'est pas modifiée.
 GEMINI_CONFIG_PY='
 import json, sys
-path, source, prefixes, reads, writes = sys.argv[1:6]
+path, source, prefixes, reads, writes, python_prefixes = sys.argv[1:7]
 try:
     project = json.load(open(path, encoding="utf-8"))
 except (OSError, ValueError):
@@ -524,15 +523,15 @@ if not safe:
     sys.exit(3)
 print(json.dumps({
     "tools": {"core": ["read_file", "read_many_files", "list_directory", "glob", "grep_search",
-                         "write_file", "replace", "run_shell_command(python3 scripts/)",
-                         "run_shell_command(python3 skills/)"]},
+                         "write_file", "replace"]
+              + [f"run_shell_command({p})" for p in python_prefixes.split(",")]},
     "mcpServers": safe,
 }, ensure_ascii=False, indent=2))
 '
 
 gemini_config_json() {
     python3 -c "$GEMINI_CONFIG_PY" "$ARC_WORKSPACE/.gemini/settings.json" "$MCP_SERVER_NAME" \
-        "$SYNC_GARMIN_WRITE_PREFIXES" "$SYNC_READ_TOOLS" "$SYNC_DENY_TOOLS"
+        "$SYNC_GARMIN_WRITE_PREFIXES" "$SYNC_READ_TOOLS" "$SYNC_DENY_TOOLS" "$SYNC_PYTHON_PREFIXES"
 }
 
 # Cursor : chaque outil d'écriture de la source est-il refusé (`Mcp(serveur:outil)`)
@@ -1360,7 +1359,7 @@ main() {
         for arg in "${CMD[@]}"; do
             if [[ "$arg" == *$'\n'* ]]; then shown+=("<prompt : ${#arg} caractères>"); else shown+=("$arg"); fi
         done
-        head -c 4000 <<<"${C_YELLOW}[dry-run]${C_RESET} cd $ARC_WORKSPACE && ${shown[*]}"; echo
+        head -c 20000 <<<"${C_YELLOW}[dry-run]${C_RESET} cd $ARC_WORKSPACE && ${shown[*]}"; echo
         if [[ -n "$API_KEY_ENV" ]]; then
             # Le NOM de la variable seulement — jamais sa valeur.
             if [[ "$key_missing" -eq 0 ]]; then

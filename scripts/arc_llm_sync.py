@@ -129,13 +129,15 @@ def plan_changes(current: Dict[str, Any], wanted: Dict[str, str]) -> List[Dict[s
 
 
 def run(args: argparse.Namespace) -> int:
-    from coach_config import config_paths, set_toml_key
+    from coach_config import config_paths, refuse_in_sandbox, set_toml_key
     from coach_setup import workspace_root
 
     out = arc_llm.Out(bool(args.json))
     workspace = workspace_root(args.workspace)
     current = _effective_sync(workspace)
     choice = args.provider or "status"
+    if choice != "status" and not args.dry_run:
+        refuse_in_sandbox("changement de l'IA de la synchronisation")
     if choice == "status":
         msg = "Synchronisation : %s." % describe(current)
         msg_hint = ("\nChanger : python3 scripts/arc_llm.py sync anthropic | openrouter | claude-subscription "

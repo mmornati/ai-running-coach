@@ -68,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from arc_elevation import smooth_moving_average, step_gain_loss  # noqa: E402
 import arc_climb  # noqa: E402
 import arc_dem  # noqa: E402
+from coach_config import check_sandbox_output  # noqa: E402
 
 NS = {"g": "http://www.topografix.com/GPX/1/1"}
 
@@ -334,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dem-step", type=float, default=None, help="Pas d'amincissement des coordonnées (m)")
     ap.add_argument("--workspace", default=None, help="Workspace (config [elevation], cache .arc/)")
     args = ap.parse_args(argv)
+    check_sandbox_output(args.output, "--output")
+    check_sandbox_output(args.json, "--json")
 
     if not args.gpx.exists():
         print(f"ERREUR : fichier GPX introuvable — {args.gpx}", file=sys.stderr)

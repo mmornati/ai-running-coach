@@ -443,7 +443,7 @@ class TestGarminGearWhitelist(unittest.TestCase):
 
 
 class TestUnattendedShellRules(unittest.TestCase):
-    """Le run sans surveillance n'autorise que `python3 scripts/*` et `python3 skills/*` : l'agent doit
+    """Le run sans surveillance n'autorise qu'une liste explicite de commandes du moteur : l'agent doit
     le savoir, et un refus ne doit jamais arrêter la synchronisation ni pousser à élargir les droits."""
 
     SYNC = REPO / "skills/garmin-daily-sync/SKILL.md"
@@ -451,7 +451,8 @@ class TestUnattendedShellRules(unittest.TestCase):
 
     def test_allowlist_still_matches_the_rule(self):
         script = (REPO / "scripts/daily-sync.sh").read_text(encoding="utf-8")
-        self.assertIn('PYTHON_TOOLS="Bash(python3 scripts/*),Bash(python3 skills/*)"', script)
+        self.assertIn('PYTHON_TOOLS="$SYNC_PYTHON_ALLOW"', script)
+        self.assertNotIn("Bash(python3 scripts/*)", script)
 
     def test_coach_prompt_and_skill_state_the_rule(self):
         self.assertIn("## Shell in an unattended run", self.EFFICIENCY.read_text(encoding="utf-8"))

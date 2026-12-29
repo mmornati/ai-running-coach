@@ -47,7 +47,7 @@ class TestStravaHeadless(InstallAsserts):
         with Sandbox() as sb:
             proc = sb.script("daily-sync.sh", "--dry-run", ARC_WORKSPACE=str(self._workspace(sb, "strava")))
             self.assertOutputLacks(proc, "Bash(python3:*)")
-            for rule in ("Edit(scripts/**)", "Edit(.mcp.json)", "Bash(python3 scripts/*)"):
+            for rule in ("Edit(scripts/**)", "Edit(.mcp.json)", "Bash(python3 scripts/arc_index.py)"):
                 self.assertOutputContains(proc, rule)
 
     def test_opencode_config_denies_the_acting_tools(self):

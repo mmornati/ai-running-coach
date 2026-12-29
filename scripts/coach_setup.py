@@ -83,7 +83,7 @@ def workspace_root(explicit: str | None = None) -> Path:
 
     Verrou (#127) : sous `ARC_LOCK_WORKSPACE=1` (posé par `daily-sync.sh` pour le runner LLM), un
     `--workspace` qui désigne un autre dossier que `ARC_WORKSPACE` est refusé — le modèle, qui peut
-    lancer `python3 scripts/*`, ne sort ainsi pas du workspace de la synchronisation en cours."""
+    lancer des scripts du moteur, ne sort ainsi pas du workspace de la synchronisation en cours."""
     if explicit:
         return enforce_workspace_lock(explicit)
     locked_workspace()   # verrou sans ARC_WORKSPACE : refus, jamais de repli sur le pointeur

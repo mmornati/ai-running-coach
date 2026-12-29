@@ -332,7 +332,7 @@ import arc_splits as SP  # noqa: E402
 import arc_search as SE  # noqa: E402
 import arc_strength as SG  # noqa: E402
 import arc_trail_shape as TS  # noqa: E402
-from coach_config import ConfigError, read_toml  # noqa: E402
+from coach_config import ConfigError, check_sandbox_output, read_toml  # noqa: E402
 from coach_setup import ENGINE, workspace_root  # noqa: E402
 
 # #58 (2ᵉ revue de code) : `slope_model_meta.selected_by_plan`/`selected_by_hr`.
@@ -1082,6 +1082,9 @@ def open_db(workspace: Path, db: Optional[str] = None, memory: bool = False,
         conn = sqlite3.connect(":memory:", check_same_thread=False)
     else:
         path = Path(db) if db else workspace / DEFAULT_DB
+        # Une base SQLite d'un autre schéma est vidée ci-dessous : jamais celle d'un autre programme
+        # (ni `.arc/chat/`) à la demande du modèle d'un run non surveillé.
+        check_sandbox_output(db or None, "--db", workspace / DEFAULT_DB)
         path.parent.mkdir(parents=True, exist_ok=True)
         if not db:
             # Le dossier s'ignore lui-même : même dans un workspace dont le .gitignore

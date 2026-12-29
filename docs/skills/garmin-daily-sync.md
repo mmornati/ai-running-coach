@@ -71,6 +71,21 @@ Il **n'ajoute aucune logique** : il délègue à l'agent `coach` et au skill
    injoignable = un segment dans la ligne `Alerte :`, la synchronisation des séances continue. Voir
    [Le bilan matinal avec Open Wearables](../open-wearables.md#le-bilan-matinal-avec-open-wearables).
 
+## Commandes permises
+
+Le run lit des données externes (noms d'activité, événements) qui peuvent contenir une consigne injectée. Il
+ne peut donc lancer que les commandes Python dont il a besoin : la liste explicite `SYNC_PYTHON_COMMANDS` de
+`scripts/arc_sync_tools.py`. Avec Claude Code, tout autre script du moteur est refusé par son nom ; Gemini CLI
+reçoit la même liste de commandes ; OpenCode n'a pas de shell. GitHub Copilot, Codex et Cursor n'appliquent
+pas cette liste.
+
+Pour tous les exécuteurs, les scripts refusent eux-mêmes, sous `ARC_LLM_SANDBOX=1` (posé par `daily-sync.sh`
+sur la seule commande de l'IA), d'exécuter une commande, d'envoyer une notification, de changer la
+configuration ou d'ouvrir un serveur, et leurs options de sortie (`--output`, `--json <fichier>`,
+`--output-dir`, `--db`) n'écrivent que dans les dossiers de données du workspace.
+
+Une nouvelle commande citée par le skill doit être ajoutée à cette liste (un test le vérifie).
+
 ## Fichier source
 
 `skills/garmin-daily-sync/SKILL.md`

@@ -79,7 +79,7 @@ import arc_roadbook as RB  # noqa: E402
 import arc_sync_status as SS  # noqa: E402
 import arc_update_check as U  # noqa: E402
 import arc_version as V  # noqa: E402
-from coach_config import ConfigError  # noqa: E402
+from coach_config import ConfigError, refuse_in_sandbox  # noqa: E402
 
 LOOPBACK = "127.0.0.1"                   # défaut : le tableau de bord ne sort pas de la machine
 DEFAULT_PORT = 8765
@@ -2470,6 +2470,7 @@ def configured_port(workspace: Path) -> int:
 
 
 def main(argv=None) -> int:
+    refuse_in_sandbox("tableau de bord (serveur HTTP)")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--workspace")
     parser.add_argument("--port", type=int)

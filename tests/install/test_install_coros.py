@@ -113,7 +113,8 @@ class TestCorosHeadlessSync(InstallAsserts):
     def test_without_relay_nothing_about_coros(self):
         with Sandbox() as sb:
             self.assertSucceeded(sb.install(*BASE, "--source", "intervals", **DARWIN))
-            self.assertNotIn("coros", self._sync(sb, "claude").stdout)
+            # Les noms de scripts (`arc_coros_*.py`) figurent dans les règles Bash : seul le serveur compte ici.
+            self.assertNotIn("mcp__coros", self._sync(sb, "claude").stdout)
             self.assertNotIn("coros", self._sync(sb, "copilot").stdout)
 
 
