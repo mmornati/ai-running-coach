@@ -77,7 +77,13 @@ Le run lit des données externes (noms d'activité, événements) qui peuvent co
 ne peut donc lancer que les commandes Python dont il a besoin : la liste explicite `SYNC_PYTHON_COMMANDS` de
 `scripts/arc_sync_tools.py`. Avec Claude Code, tout autre script du moteur est refusé par son nom ; Gemini CLI
 reçoit la même liste de commandes ; OpenCode n'a pas de shell. GitHub Copilot, Codex et Cursor n'appliquent
-pas cette liste.
+pas cette liste : avec Copilot, `python3 -c` reste possible, car sa documentation ne décrit pas de règle pour
+un script précis suivi d'arguments.
+
+Avec Claude Code, le run n'écrit que dans les dossiers de données (`activities/`, `medical/`, `nutrition/`,
+`planning/`, `rapports/`, `gear/`) et dans `.arc/get_gear_response.json` (liste `SYNC_WRITE_PATHS`) ; toute
+autre écriture est refusée, dont `config/`, ainsi que `rm`, `mv`, `cp` et `sed`. Avec Copilot, seuls
+`config/workspace.user.toml` et `.mcp.json` sont refusés à son outil d'écriture.
 
 Pour tous les exécuteurs, les scripts refusent eux-mêmes, sous `ARC_LLM_SANDBOX=1` (posé par `daily-sync.sh`
 sur la seule commande de l'IA), d'exécuter une commande, d'envoyer une notification, de changer la

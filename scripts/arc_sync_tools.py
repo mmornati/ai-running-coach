@@ -24,7 +24,8 @@ Usage (un outil par ligne) :
   arc_sync_tools.py deny <source> [--deny-health]
   arc_sync_tools.py shell <source> [--deny-health]   # affectations bash pour daily-sync.sh
 
-Porte aussi les commandes Python du moteur permises à la synchronisation (SYNC_PYTHON_COMMANDS).
+Porte aussi les commandes Python du moteur (SYNC_PYTHON_COMMANDS) et les écritures de fichiers
+(SYNC_WRITE_PATHS) permises à la synchronisation.
 """
 
 from __future__ import annotations
@@ -34,6 +35,9 @@ import shlex
 import sys
 from pathlib import Path
 from typing import List
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from coach_config import DATA_DIRS  # noqa: E402
 
 # Préfixes d'un outil Garmin qui écrit (côté Garmin, ou un fichier local arbitraire).
 GARMIN_WRITE_PREFIXES = (
@@ -138,7 +142,16 @@ SYNC_PYTHON_COMMANDS = (
     ("scripts/arc_coros_sleep.py", ("--date",)),
     ("skills/fit-download/scripts/download_fit.py", None),
 )
+# Fichiers que le modèle peut écrire pendant la synchronisation non surveillée (relatifs au workspace) :
+# les dossiers de données, et la réponse brute de `get_gear` que lit `arc_index.py garmin-gear-status`.
+SYNC_WRITE_PATHS = tuple(f"{d}/**" for d in DATA_DIRS) + (".arc/get_gear_response.json",)
 ENGINE = Path(__file__).resolve().parent.parent
+
+
+def edit_allow_rules() -> List[str]:
+    """Règles `Edit(…)` de Claude Code : elles couvrent tous ses outils d'écriture (Write compris). Un nom
+    d'outil nu (`Write`, `Edit`) permettrait aussi les chemins hors du workspace."""
+    return [f"Edit({path})" for path in SYNC_WRITE_PATHS]
 
 
 def python_allow_rules() -> List[str]:
@@ -243,7 +256,7 @@ def shell_assignments(source: str, deny_health: bool) -> List[str]:
     lines = [f"{name}={shlex.quote(' '.join(tools))}" for name, tools in values.items()]
     # Ces valeurs contiennent des espaces : séparées par des virgules (format de --allowedTools).
     for name, rules in (("SYNC_PYTHON_ALLOW", python_allow_rules()), ("SYNC_PYTHON_DENY", python_deny_rules()),
-                        ("SYNC_PYTHON_PREFIXES", python_command_prefixes())):
+                        ("SYNC_PYTHON_PREFIXES", python_command_prefixes()), ("SYNC_EDIT_ALLOW", edit_allow_rules())):
         lines.append(f"{name}={shlex.quote(','.join(rules))}")
     return lines
 
