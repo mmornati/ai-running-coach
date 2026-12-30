@@ -663,21 +663,24 @@ runner_output() { python3 -I -B -c "$RUNNER_OUTPUT_PY" "$1" "$OUTPUT_KIND"; }
 # ---------------------------------------------------------------------------
 # Cumul du jour (en EUR) dans <workspace>/logs/.sync-spend-YYYY-MM-DD. Runner
 # sans coût rapporté (claude/codex par abonnement) : jamais de plafond.
+# LC_ALL=C sur chaque awk de montant : en locale française, awk écrit « 0,2263 », que le cumul ne savait
+# pas relire ; le plafond repartait alors de zéro à chaque passage.
 budget_enforced() {
     [[ "$OUTPUT_KIND" != "text" ]] || return 1
     [[ -z "$SUBSCRIPTION_ID" ]] || return 1   # forfait : aucun plafond en euros (#266)
-    awk -v b="$DAILY_BUDGET_EUR" 'BEGIN { exit !(b + 0 > 0) }'
+    LC_ALL=C awk -v b="$DAILY_BUDGET_EUR" 'BEGIN { exit !(b + 0 > 0) }'
 }
 
 spent_today_eur() {
     local v=""
     [[ -f "$SPEND_FILE" ]] && v="$(head -n1 "$SPEND_FILE" 2>/dev/null)"
+    v="${v/,/.}"   # cumul écrit avec une virgule par une version antérieure
     [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || v=0
     printf '%s' "$v"
 }
 
 over_budget() {
-    awk -v s="$(spent_today_eur)" -v b="$DAILY_BUDGET_EUR" 'BEGIN { exit !(s + 0 >= b + 0) }'
+    LC_ALL=C awk -v s="$(spent_today_eur)" -v b="$DAILY_BUDGET_EUR" 'BEGIN { exit !(s + 0 >= b + 0) }'
 }
 
 # Total facturé à la clé OpenRouter (USD), vide si illisible. Claude Code ne connaît pas les tarifs
@@ -713,7 +716,7 @@ openrouter_run_cost() {
     usage_delta "$after" "$before"
 }
 
-usage_delta() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; printf "%.6f", (d > 0 ? d : 0) }'; }
+usage_delta() { LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; printf "%.6f", (d > 0 ? d : 0) }'; }
 
 # Plafond atteint : rien n'est lancé (exit 0 : ce n'est pas une panne), une notification par jour au plus.
 stop_over_budget() {
@@ -736,7 +739,7 @@ record_spend() {
         return 0
     fi
     [[ "$cost_usd" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 0
-    awk -v s="$(spent_today_eur)" -v c="$cost_usd" -v r="$USD_EUR_RATE" \
+    LC_ALL=C awk -v s="$(spent_today_eur)" -v c="$cost_usd" -v r="$USD_EUR_RATE" \
         'BEGIN { printf "%.4f\n", s + c * r }' > "$SPEND_FILE"
     log "Coût du run : ${cost_usd} USD — cumul du jour : $(spent_today_eur) EUR (plafond $DAILY_BUDGET_EUR EUR)"
 }

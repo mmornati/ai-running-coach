@@ -240,6 +240,23 @@ class SyncSwitchCase(unittest.TestCase):
         self.assertIn("Budget quotidien atteint", r.stdout + r.stderr)
         self.assertAlmostEqual(self.spent(), 0.6, places=4)
 
+    def test_budget_is_counted_whatever_the_decimal_separator(self):
+        # Faux awk : ses printf décimaux écrivent une virgule sauf si LC_ALL=C, comme mawk en locale française.
+        import shutil
+        fakebin = self.tmp / ".local/bin"
+        fakebin.mkdir(parents=True, exist_ok=True)
+        (fakebin / "awk").write_text("#!/bin/bash\ncase \"$LC_ALL $*\" in C\\ *) exec %s \"$@\";; *'printf \"%%.'*) ;; *) exec %s \"$@\";; esac\n"
+                                     "set -o pipefail; %s \"$@\" | sed 's/\\./,/g'\n" % ((shutil.which("awk"),) * 3))
+        (fakebin / "awk").chmod(0o755)
+        r, _, _ = self.openrouter_run([1.0, 1.03])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertAlmostEqual(self.spent(), 0.03, places=4)
+        spend = next((self.ws / "logs").glob(".sync-spend-*"))
+        spend.write_text("0,7000\n")   # cumul d'une version antérieure, au-dessus du plafond de 0,50 €
+        r, env, _ = self.openrouter_run([1.03, 1.05])
+        self.assertIsNone(env, r.stdout + r.stderr)
+        self.assertIn("Budget quotidien atteint", r.stdout + r.stderr)
+
     def test_openrouter_broken_privacy_file_stops_before_any_request(self):
         r, env, bearers = self.openrouter_run([1.0, 1.0], "{cassé")
         self.assertNotEqual(r.returncode, 0)
