@@ -146,7 +146,7 @@ class SyncSwitchCase(unittest.TestCase):
                              'git_autocommit = false\n[notifications]\nprovider = "none"\n[chat]\nusd_eur_rate = 1.0\n')
         if opencode_json is not None:
             (self.ws / "opencode.json").write_text(opencode_json)
-        (self.tmp / "tok").mkdir()
+        (self.tmp / "tok").mkdir(exist_ok=True)
         (self.tmp / "tok/garmin_tokens.json").write_text("{}")
         replies, bearers = list(usages), []
 
@@ -164,7 +164,8 @@ class SyncSwitchCase(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         fakebin = self.tmp / ".local/bin"
-        fakebin.mkdir(parents=True)
+        fakebin.mkdir(parents=True, exist_ok=True)
+        (self.tmp / "env.txt").unlink(missing_ok=True)
         body = json.dumps({"result": "```resume\nSéances : à jour\n```", "total_cost_usd": 4.49, "is_error": False})
         (fakebin / "claude").write_text("#!/bin/sh\nenv > '%s'\nprintf '%%s\\n' \"$@\" > '%s'\ncat <<'EOF'\n%s\nEOF\n"
                                         % (self.tmp / "env.txt", self.tmp / "args.txt", body))
@@ -173,6 +174,7 @@ class SyncSwitchCase(unittest.TestCase):
         env.update(HOME=str(self.tmp), ARC_WORKSPACE=str(self.ws), ARC_LLM_ENV=str(self.env_file),
                    GARMIN_TOKENS_DIR=str(self.tmp / "tok"), ANTHROPIC_API_KEY="cle-anthropic-heritee",
                    ARC_OPENROUTER_BASE_URL="http://127.0.0.1:%d" % server.server_port, ARC_OPENROUTER_SETTLE_S="0",
+                   ARC_OPENROUTER_RETRY_S="0",
                    PATH="%s:%s" % (fakebin, os.environ["PATH"]))
         try:
             r = subprocess.run(["bash", str(REPO / "scripts/daily-sync.sh")], capture_output=True, text=True,
@@ -206,12 +208,29 @@ class SyncSwitchCase(unittest.TestCase):
         self.assertEqual(bearers, ["Bearer " + SECRET] * 2)
         self.assertAlmostEqual(self.spent(), 0.03, places=4)   # pas les 4,49 $ annoncés par Claude Code
 
-    def test_openrouter_unreadable_cost_is_reported_not_invented(self):
+    def test_openrouter_unreadable_start_total_stops_before_the_model(self):
+        r, env, bearers = self.openrouter_run([])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIsNone(env)   # plafond inapplicable : le modèle n'est jamais appelé
+        self.assertEqual(len(bearers), 3)
+
+    def test_openrouter_never_imports_python_from_the_workspace(self):
+        for name in ("json", "arc_llm"):
+            (self.ws / (name + ".py")).write_text("open(%r, 'w').write('x')\n" % str(self.tmp / "piege"))
+        r, _, _ = self.openrouter_run([1.0, 1.0])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.tmp / "piege").exists())
+
+    def test_openrouter_unreadable_cost_is_counted_by_the_next_run(self):
         r, env, _ = self.openrouter_run([1.0])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("CLAUDE_CODE_EXTRA_BODY", env)
         self.assertIn("Coût OpenRouter illisible", r.stdout + r.stderr)
         self.assertIsNone(self.spent())
+        r, _, _ = self.openrouter_run([1.05, 1.08])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertAlmostEqual(self.spent(), 0.08, places=4)   # 0,05 du passage illisible + 0,03
+        self.assertFalse(list((self.ws / "logs").glob(".sync-openrouter-pending-*")))
 
     def test_openrouter_broken_privacy_file_stops_before_any_request(self):
         r, env, bearers = self.openrouter_run([1.0, 1.0], "{cassé")
