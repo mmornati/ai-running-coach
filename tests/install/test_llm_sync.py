@@ -232,6 +232,14 @@ class SyncSwitchCase(unittest.TestCase):
         self.assertAlmostEqual(self.spent(), 0.08, places=4)   # 0,05 du passage illisible + 0,03
         self.assertFalse(list((self.ws / "logs").glob(".sync-openrouter-pending-*")))
 
+    def test_openrouter_pending_cost_over_the_cap_stops_before_the_model(self):
+        self.openrouter_run([1.0])
+        r, env, _ = self.openrouter_run([1.6, 1.7])   # 0,60 € en attente, plafond 0,50 €
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(env)
+        self.assertIn("Budget quotidien atteint", r.stdout + r.stderr)
+        self.assertAlmostEqual(self.spent(), 0.6, places=4)
+
     def test_openrouter_broken_privacy_file_stops_before_any_request(self):
         r, env, bearers = self.openrouter_run([1.0, 1.0], "{cassé")
         self.assertNotEqual(r.returncode, 0)

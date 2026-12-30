@@ -709,7 +709,22 @@ openrouter_run_cost() {
     sleep "${ARC_OPENROUTER_SETTLE_S:-10}"
     after="$(openrouter_usage)"
     [[ -n "$after" ]] || return 0
-    awk -v a="$after" -v b="$before" 'BEGIN { d = a - b; printf "%.6f", (d > 0 ? d : 0) }'
+    usage_delta "$after" "$before"
+}
+
+usage_delta() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; printf "%.6f", (d > 0 ? d : 0) }'; }
+
+# Plafond atteint : rien n'est lancé (exit 0 : ce n'est pas une panne), une notification par jour au plus.
+stop_over_budget() {
+    warn "Budget quotidien atteint ($(spent_today_eur)/$DAILY_BUDGET_EUR EUR) — synchronisation sautée."
+    local budget_marker
+    budget_marker="$LOG_DIR/.sync-budget-notified-$(date +%F)"
+    if [[ ! -e "$budget_marker" ]]; then
+        notify "💸 Sync $SOURCE_LABEL suspendue — budget atteint" 3 "moneybag,warning" \
+            "Budget quotidien de la synchronisation atteint ($(spent_today_eur) € sur $DAILY_BUDGET_EUR €) : run sauté. Ajustez [sync].daily_budget_eur ou relancez demain."
+        : > "$budget_marker"
+    fi
+    exit 0
 }
 
 record_spend() {
@@ -1500,15 +1515,7 @@ main() {
     # on ne lance rien (exit 0 : ce n'est pas une panne) et on prévient UNE fois
     # par jour, pour qu'un mode watch ne spamme pas.
     if budget_enforced && over_budget; then
-        warn "Budget quotidien atteint ($(spent_today_eur)/$DAILY_BUDGET_EUR EUR) — synchronisation sautée."
-        local budget_marker
-        budget_marker="$LOG_DIR/.sync-budget-notified-$(date +%F)"
-        if [[ ! -e "$budget_marker" ]]; then
-            notify "💸 Sync $SOURCE_LABEL suspendue — budget atteint" 3 "moneybag,warning" \
-                "Budget quotidien de la synchronisation atteint ($(spent_today_eur) € sur $DAILY_BUDGET_EUR €) : run sauté. Ajustez [sync].daily_budget_eur ou relancez demain."
-            : > "$budget_marker"
-        fi
-        exit 0
+        stop_over_budget
     fi
     git_pull_before_run
     ow_preflight
@@ -1548,7 +1555,7 @@ main() {
     # La clé n'est passée qu'à CE process (env), jamais exportée ici.
     openrouter_env_for_claude
     local usage_before=""
-    # Total laissé par un run du jour dont le coût n'a pas pu être lu : repris ici, il sera compté.
+    # Total laissé par un run du jour dont le coût n'a pas pu être lu.
     local usage_pending="$LOG_DIR/.sync-openrouter-pending-$(date +%F)"
     if claude_via_openrouter; then
         usage_before="$(openrouter_usage)"
@@ -1561,7 +1568,19 @@ main() {
             exit 1
         fi
         if [[ -n "$usage_before" && -s "$usage_pending" ]]; then
-            usage_before="$(cat "$usage_pending")"
+            local pending
+            pending="$(head -n1 "$usage_pending")"
+            # Réglé AVANT de lancer le modèle : ce coût peut à lui seul épuiser le plafond du jour.
+            if [[ "$pending" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+                record_spend "$(usage_delta "$usage_before" "$pending")"
+            else
+                warn "Total OpenRouter en attente illisible ($usage_pending) : ignoré."
+            fi
+            rm -f "$usage_pending"
+            if budget_enforced && over_budget; then
+                echo "===== $(date '+%F %T') — fin code=0 durée=0s =====" >> "$LOG_FILE"
+                stop_over_budget
+            fi
         fi
     fi
     if [[ "${#RUNNER_ENV[@]}" -gt 0 ]]; then
