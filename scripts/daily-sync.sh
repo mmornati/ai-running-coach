@@ -156,7 +156,7 @@ if [[ "${ARC_SYNC_USE_CHAT_PROVIDER:-}" == "1" ]]; then
     _chat_base="$(toml_get chat base_url "")"
     _plan_model=""
     if [[ -n "$_chat_dir" && -z "$_chat_key" && -z "$_chat_base" ]]; then
-        _plan_model="$(python3 -I -c '
+        _plan_model="$(python3 -I -B -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 import arc_llm
@@ -389,7 +389,7 @@ openrouter_env_for_claude() {
     claude_via_openrouter || return 0
     local key="${RUNNER_ENV[${#RUNNER_ENV[@]}-1]#*=}" model="${SYNC_MODEL#openrouter/}" routing
     # Préférences de fournisseur (zdr, data_collection…) : même fichier que le chat, voir docs/choisir-son-ia.md.
-    routing="$(python3 -I -c '
+    routing="$(python3 -I -B -c '
 import json, os, sys
 path, model = sys.argv[1:3]
 if os.path.exists(path):
@@ -509,7 +509,7 @@ print(json.dumps(config, ensure_ascii=False, indent=2))
 '
 
 opencode_config_json() {
-    ARC_SYNC_COROS_WRITES="$SYNC_COROS_WRITE_TOOLS" python3 -I -c "$OC_CONFIG_PY" "$SYNC_MODEL" "$SYNC_BASE_URL" "$API_KEY_ENV" "$MCP_CONFIG" \
+    ARC_SYNC_COROS_WRITES="$SYNC_COROS_WRITE_TOOLS" python3 -I -B -c "$OC_CONFIG_PY" "$SYNC_MODEL" "$SYNC_BASE_URL" "$API_KEY_ENV" "$MCP_CONFIG" \
         "$SYNC_HEALTH_DENIED_TOOLS" "$SYNC_GARMIN_WRITE_TOOLS" \
         "$SYNC_INTERVALS_WRITE_TOOLS" "$SYNC_STRAVA_WRITE_TOOLS" \
         "${SUBSCRIPTION_ID:+subscription}"
@@ -562,7 +562,7 @@ print(json.dumps({
 '
 
 gemini_config_json() {
-    python3 -I -c "$GEMINI_CONFIG_PY" "$ARC_WORKSPACE/.gemini/settings.json" "$MCP_SERVER_NAME" \
+    python3 -I -B -c "$GEMINI_CONFIG_PY" "$ARC_WORKSPACE/.gemini/settings.json" "$MCP_SERVER_NAME" \
         "$SYNC_GARMIN_WRITE_PREFIXES" "$SYNC_READ_TOOLS" "$SYNC_DENY_TOOLS" "$SYNC_PYTHON_PREFIXES"
 }
 
@@ -574,7 +574,7 @@ cursor_denies_health() { cursor_denies_list "$SYNC_HEALTH_DENIED_TOOLS"; }
 cursor_denies_coros() { CURSOR_DENY_SERVER=coros cursor_denies_list "$SYNC_COROS_WRITE_TOOLS"; }
 cursor_denies_list() {
     # shellcheck disable=SC2086  # un nom d'outil par mot (aucun ne contient d'espace)
-    python3 -I -c '
+    python3 -I -B -c '
 import json, sys
 path, server = sys.argv[1:3]
 try:
@@ -656,7 +656,7 @@ elif mode == "error":
     print("\n".join(errors))
 '
 
-runner_output() { python3 -I -c "$RUNNER_OUTPUT_PY" "$1" "$OUTPUT_KIND"; }
+runner_output() { python3 -I -B -c "$RUNNER_OUTPUT_PY" "$1" "$OUTPUT_KIND"; }
 
 # ---------------------------------------------------------------------------
 # Budget quotidien — uniquement si le runner rapporte son coût
@@ -685,6 +685,7 @@ over_budget() {
 # run (un message du chat envoyé pendant ce temps y entre aussi). La clé passe par l'environnement.
 openrouter_usage() {
     # -I : le dossier courant est le workspace, aucun module Python n'y est jamais cherché.
+    # -B : -I ignore PYTHONDONTWRITEBYTECODE, et un --dry-run ne doit écrire aucun .pyc.
     env "${RUNNER_ENV[@]}" python3 -I -B -c '
 import os, sys, time
 sys.path.insert(0, sys.argv[1])
@@ -1140,7 +1141,7 @@ TOKEN_ALERT_SENT_THIS_RUN=0
 restrict_garmin_tokens() {
     [[ "$SOURCE" == "garmin" ]] || return 0
     local d
-    d="$(python3 -I -c '
+    d="$(python3 -I -B -c '
 import json, sys
 try:
     value = json.load(open(sys.argv[1]))["mcpServers"]["garmin"]["env"]["GARMINTOKENS"]
@@ -1196,7 +1197,7 @@ check_token_alert() {
     fi
 
     local parsed
-    parsed="$(printf '%s' "$doctor_json" | python3 -I -c '
+    parsed="$(printf '%s' "$doctor_json" | python3 -I -B -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -1379,7 +1380,7 @@ ow_preflight() {
         log "Santé Open Wearables : instance joignable."
         return 0
     fi
-    code="$(printf '%s' "$out" | python3 -I -c '
+    code="$(printf '%s' "$out" | python3 -I -B -c '
 import json, sys
 try:
     print((json.load(sys.stdin).get("error") or {}).get("code", ""))
@@ -1409,7 +1410,7 @@ except Exception:
 mcp_gateway_only() {
     local config="${1:-$MCP_CONFIG}"
     [[ -f "$config" ]] || return 1
-    python3 -I -c '
+    python3 -I -B -c '
 import json, sys
 try:
     servers = json.load(open(sys.argv[1], encoding="utf-8")).get("mcpServers") or {}
@@ -1556,7 +1557,8 @@ main() {
     openrouter_env_for_claude
     local usage_before=""
     # Total laissé par un run du jour dont le coût n'a pas pu être lu.
-    local usage_pending="$LOG_DIR/.sync-openrouter-pending-$(date +%F)"
+    local usage_pending
+    usage_pending="$LOG_DIR/.sync-openrouter-pending-$(date +%F)"
     if claude_via_openrouter; then
         usage_before="$(openrouter_usage)"
         if [[ -z "$usage_before" ]] && budget_enforced; then
