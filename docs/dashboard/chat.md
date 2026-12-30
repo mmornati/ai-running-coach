@@ -475,9 +475,16 @@ tout ce qui demanderait votre accord est refusé.
     ```
 
 2. Retirer la synchronisation de l'hôte : `crontab -e`, puis supprimer la ligne marquée
-   `# ai-running-coach daily-sync` (ou le LaunchAgent sur macOS). Un prochain `./install.sh --daily-sync` la remettrait.
+   `# ai-running-coach daily-sync` (ou le LaunchAgent sur macOS). Retirez aussi `--daily-sync` (ou `--preset coach-server`) de
+   `~/.config/ai-running-coach/install-args` s'il y figure : sinon, la prochaine mise à jour la remettrait.
 3. Dans `deploy/dashboard/.env` : `ARC_CHAT_BACKEND=crush` et `ARC_SYNC_SCHEDULER=1`, puis
    `scripts/update-docker.sh`.
+
+Vérifier : `docker logs` du conteneur annonce le planificateur, puis `logs/sync-AAAA-MM-JJ.log` montre un passage avec
+l'exécuteur `crush`. Si les deux planificateurs restent actifs, un verrou empêche deux synchronisations simultanées.
+
+Revenir au cron : `ARC_SYNC_SCHEDULER=0`, `scripts/update-docker.sh`, l'ancien exécuteur
+([`arc_llm.py sync …`](../choisir-son-ia.md#changer-lia-de-la-synchronisation)), puis `./install.sh --daily-sync`.
 
 Le conteneur suit `[sync].mode` (`watch` ou `schedule`), `watch_interval_min` et `times`, relus à chaque passage. En
 mode `schedule`, une heure passée pendant que le conteneur était arrêté n'est pas rattrapée. Les journaux restent dans
@@ -545,7 +552,7 @@ fournisseur :
 | Action | Règle |
 |---|---|
 | Lire le workspace, lire Garmin / Intervals.icu | autorisé (jamais les fichiers de secrets) |
-| Écrire dans `activities/ medical/ nutrition/ planning/ rapports/ gear/` | autorisé |
+| Écrire dans `activities/ medical/ nutrition/ planning/ rapports/ gear/` | autorisé, sauf code exécutable et fichiers de contrôle git (`.git`, `.gitmodules`, `.gitattributes`) |
 | Écrire vers Garmin / Intervals.icu (planifier, supprimer, téléverser…) | **votre accord à chaque fois** |
 | Scripts du projet (`arc_index.py`, `arc_log.py`…) | autorisé, liste fermée **et options fermées** : chaque script n'accepte que ses options déclarées dans `config/chat-policy.toml`, et tout chemin doit rester dans le workspace (jamais absolu, `~`, `..`, secret ni `.arc/` — sauf en lecture sous `.arc/fit/`, `[shell].arc_read_dirs`) ; les sorties ne s'écrivent que sous `activities/ medical/ nutrition/ planning/ rapports/ gear/` |
 | Rattrapage du matériel Garmin (`garmin_gear_backfill.py`) | simulation autorisée ; `--apply` (qui écrit dans vos séances et votre profil) passe par la carte d'approbation |

@@ -65,6 +65,7 @@ des éditeurs, en gardant une **machine « coach »** où vivent le workspace (`
 | Répondre au coach en un geste (RPE, douleur, séance faite) | **[Bot Telegram](telegram.md)** — boutons sous le résumé du daily-sync, écrits sans modèle dans le workspace | ✅ aucun modèle appelé, donc aucune clé | Telegram peut lire ces messages (voir la page dédiée) ; la conversation libre est une option facturée |
 | Synchronisation automatique | **cron/launchd → `claude -p` ou `codex exec`** (CLI officiels, headless) | ✅ | — |
 | Synchronisation automatique sans abonnement | **cron/launchd → `opencode run`** sur OpenRouter (ou toute API compatible OpenAI), ou `claude -p` avec clé API — voir [ci-dessous](#synchronisation-sur-openrouter-ou-toute-api-compatible-openai) | ❌ clé API, facturé au token | Plafond quotidien, clé dans `llm.env` |
+| Synchronisation automatique sans cron, chat en conteneur | **Conteneur du chat → Crush** sur OpenRouter — voir [Synchronisation dans le même conteneur](dashboard/chat.md#synchronisation-dans-le-meme-conteneur) | ❌ clé API, facturé au token | Pas en mode famille |
 | Machine éteinte | *Routines cloud* Claude (voir [plan B](#plan-b-cloud-anthropic-sans-machine-a-la-maison)) | ✅ Pro (5 exécutions/jour) / Max (15) | Workspace dans un dépôt GitHub, tokens Garmin en secrets |
 
 !!! note "Pourquoi pas les « routines » ou les tâches planifiées de l'appli Claude ?"
@@ -106,6 +107,10 @@ flowchart TB
   lance `claude -p "/garmin-daily-sync"` : le skill délègue à l'agent `coach` +
   `garmin-sync-efficiency`, ne récupère que les dates manquantes, persiste les fichiers MD
   et termine par un résumé de 5 lignes envoyé en notification push.
+
+Vous avez déjà le [chat en conteneur](dashboard/chat.md#en-conteneur-a-cote-du-tableau-de-bord) avec Crush ? Il peut
+remplacer la branche « cron » de ce schéma : un seul conteneur, un seul moteur et un seul `garmin-mcp` pour le
+chat et la synchronisation ([mise en place](dashboard/chat.md#synchronisation-dans-le-meme-conteneur)). Remote Control ne change pas.
 
 ## Installation pas à pas
 
@@ -430,7 +435,8 @@ consultez-le par un tunnel SSH : voir [Machine coach & mode headless](dashboard/
 Sans abonnement Claude, ou pour ne payer que ce que la synchronisation consomme, le cron
 peut tourner sur une API : `scripts/daily-sync.sh` a un troisième exécuteur, `opencode`
 ([OpenCode](https://opencode.ai/docs/cli), `opencode run` en mode headless). Le mode
-`watch` reste identique : il n'appelle le modèle que s'il y a du neuf.
+`watch` reste identique : il n'appelle le modèle que s'il y a du neuf. Crush et Claude Code peuvent aussi
+utiliser OpenRouter, avec bien moins de mémoire ([comparaison des commandes](choisir-son-ia.md#changer-lia-de-la-synchronisation)).
 
 ```bash
 ./install.sh --llm openrouter                  # chat ET sync sur OpenRouter
