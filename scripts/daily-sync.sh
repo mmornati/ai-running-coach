@@ -3,7 +3,7 @@
 # ai-running-coach — synchronisation Garmin automatique (headless)
 #
 # Lance le skill /garmin-daily-sync avec l'exécuteur configuré (Claude Code,
-# Codex CLI, GitHub Copilot, OpenCode, Gemini CLI ou Cursor Agent), journalise,
+# Crush, Codex CLI, GitHub Copilot, OpenCode, Gemini CLI ou Cursor Agent), journalise,
 # extrait le bloc ```resume``` et l'envoie
 # en notification push via scripts/arc_notify.py. Par défaut : abonnement (pas de
 # clé API). Avec [sync].api_key_env : mode API (OpenRouter, Anthropic…), clé lue
@@ -173,6 +173,13 @@ print(entry["sync_model"] if entry else "")' "$ARC_ENGINE_ROOT/scripts" "$_chat_
     unset _chat_dir _chat_model _chat_key _chat_base _plan_model
 fi
 detect_subscription
+
+# Crush : clé et modèle d'OpenRouter par défaut ; le modèle s'écrit avec ou sans « openrouter/ », comme pour claude.
+if [[ "$RUNNER" == "crush" && -z "$SYNC_BASE_URL" ]]; then
+    API_KEY_ENV="${API_KEY_ENV:-OPENROUTER_API_KEY}"
+    SYNC_MODEL="openrouter/${SYNC_MODEL#openrouter/}"
+    [[ "$SYNC_MODEL" != "openrouter/" ]] || SYNC_MODEL="openrouter/deepseek/deepseek-v4.1-flash"
+fi
 
 # Jeton d'abonnement présent dans le magasin du coach ? (présence seulement, jamais la valeur)
 # Commande de reconnexion à afficher : `--data-dir` seulement si le magasin n'est pas celui par défaut.
@@ -611,7 +618,16 @@ def add_cost(value):
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         cost = (cost or 0.0) + float(value)
 
-if kind == "claude-json":
+if kind == "crush-json":
+    try:
+        obj = json.loads(raw)
+        texts.append(obj["result"])
+        add_cost(obj.get("cost_usd"))
+        if not obj.get("ok"):
+            errors.append(obj.get("error") or "arrêt : %s" % (obj.get("reason") or "sans réponse"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        texts.append(raw)
+elif kind == "claude-json":
     try:
         obj = json.loads(raw)
     except ValueError:
@@ -835,7 +851,7 @@ provider_label() {
         printf '%s' "$SUBSCRIPTION_LABEL"
         return 0
     fi
-    if [[ "$RUNNER" == "opencode" && -n "$SYNC_MODEL" ]]; then
+    if [[ "$RUNNER" =~ ^(crush|opencode)$ && -n "$SYNC_MODEL" ]]; then
         local p="${SYNC_MODEL%%/*}"
         printf '%s' "${p:-fournisseur LLM}"
     elif claude_via_openrouter; then
@@ -928,6 +944,16 @@ build_command() {
             CMD=(opencode run --format json)
             [[ -z "$SYNC_MODEL" ]] || CMD+=(--model "$SYNC_MODEL")
             CMD+=(--dir "$ARC_WORKSPACE" "$(skill_prompt)") ;;
+        crush)
+            # Même moteur, même politique de permissions que le chat (scripts/arc_sync_run.py).
+            OUTPUT_KIND="crush-json"
+            CMD=(python3 "$ARC_ENGINE_ROOT/scripts/arc_sync_run.py" --workspace "$ARC_WORKSPACE"
+                 --model "$SYNC_MODEL" --base-url "$SYNC_BASE_URL" --api-key-env "$API_KEY_ENV"
+                 --usd-eur-rate "$USD_EUR_RATE")
+            if budget_enforced; then
+                CMD+=(--budget "$(LC_ALL=C awk -v s="$(spent_today_eur)" -v b="$DAILY_BUDGET_EUR" 'BEGIN { d = b - s; printf "%.4f", (d > 0 ? d : 0) }')")
+            fi
+            CMD+=(--prompt "$(skill_prompt)") ;;
         gemini)
             have gemini || [[ "$DRY_RUN" -eq 1 ]] || die "gemini introuvable — relancez l'installation guidée Gemini CLI."
             CMD=(env "GEMINI_CLI_SYSTEM_SETTINGS_PATH=$GEMINI_CONFIG_FILE"
@@ -947,7 +973,7 @@ build_command() {
                 warn "Cursor : .cursor/cli.json ne refuse pas les outils santé $SOURCE_LABEL (santé lue chez Open Wearables) — seule la consigne du skill l'impose ; relancez ./install.sh."
             fi
             CMD=(cursor-agent -p --force --approve-mcps --trust --output-format text "$(skill_prompt)") ;;
-        *) die "Exécuteur inconnu : $RUNNER (claude|codex|copilot|opencode|gemini|cursor)" ;;
+        *) die "Exécuteur inconnu : $RUNNER (crush|claude|codex|copilot|opencode|gemini|cursor)" ;;
     esac
 }
 
@@ -1438,7 +1464,7 @@ main() {
         gemini) runner_mcp_config="$ARC_WORKSPACE/.gemini/settings.json" ;;
         cursor) runner_mcp_config="$ARC_WORKSPACE/.cursor/mcp.json" ;;
     esac
-    if [[ "$RUNNER" =~ ^(opencode|copilot|gemini|cursor)$ ]] && mcp_gateway_only "$runner_mcp_config"; then
+    if [[ "$RUNNER" =~ ^(crush|opencode|copilot|gemini|cursor)$ ]] && mcp_gateway_only "$runner_mcp_config"; then
         local gateway_msg="$RUNNER + leanproxy non pris en charge pour la synchronisation — utilisez le mode direct (./install.sh sans --use-leanproxy) ou le runner claude."
         if [[ "$DRY_RUN" -eq 1 ]]; then
             warn "$gateway_msg"
@@ -1490,8 +1516,9 @@ main() {
         return 0
     fi
 
-    # Verrou : pas de synchronisations concurrentes (cron du matin trop long, relance manuelle…).
-    if [[ -e "$LOCK_FILE" ]] && kill -0 "$(cat "$LOCK_FILE" 2>/dev/null)" 2>/dev/null; then
+    # Verrou : pas de synchronisations concurrentes (cron du matin trop long, relance manuelle…). Celui du
+    # noyau est déjà pris (arc_engine_update.py) : un PID resté ici est alors périmé, même s'il a été réattribué.
+    if [[ -z "${ARC_SYNC_LOCK_FD:-}" && -e "$LOCK_FILE" ]] && kill -0 "$(cat "$LOCK_FILE" 2>/dev/null)" 2>/dev/null; then
         warn "Une synchronisation est déjà en cours (pid $(cat "$LOCK_FILE")) — abandon."
         exit 0
     fi
@@ -1593,7 +1620,9 @@ main() {
     fi
     : > "$run_marker"
     [[ -z "$LOCK_MARKER" ]] || rm -f "$LOCK_MARKER"
-    raw_output="$("${exec_cmd[@]}" 2>>"$LOG_FILE")" || rc=$?
+    # L'exécuteur n'hérite pas du verrou de synchronisation : un processus qu'il laisserait bloquerait les suivantes.
+    raw_output="$([[ ! "${ARC_SYNC_LOCK_FD:-}" =~ ^[0-9]+$ ]] || eval "exec ${ARC_SYNC_LOCK_FD}>&-"
+        "${exec_cmd[@]}" 2>>"$LOG_FILE")" || rc=$?
     restrict_garmin_tokens || true
     if [[ -n "$LOCK_MARKER" && -e "$LOCK_MARKER" ]]; then
         # with-lock : le chat tient le magasin (un tour en cours). Rien n'a été lancé : ce n'est pas un
@@ -1757,8 +1786,8 @@ main() {
     fi
     # Un modèle faible qui casse le contrat `arc` chaque nuit est pire qu'un run
     # échoué : les fichiers écrits pendant CE run sont validés et l'écart figure
-    # dans la notification (runner opencode).
-    if [[ "$RUNNER" == "opencode" ]]; then
+    # dans la notification (runners crush et opencode).
+    if [[ "$RUNNER" =~ ^(crush|opencode)$ ]]; then
         local invalid="" f
         while IFS= read -r f; do
             [[ -n "$f" ]] || continue

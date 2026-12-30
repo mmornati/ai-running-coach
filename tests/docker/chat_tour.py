@@ -21,6 +21,9 @@ SECRET = "SECRET-DU-TEST"
 MARKER = "LIGNE-LISIBLE-DU-TEST"
 READ = {"crush": ("view", "file_path"), "opencode": ("read", "filePath")}[BACKEND]
 seen = []
+# Appels d'outils demandés par le faux modèle, puis sa conclusion (remplacés par sync_tour.py).
+STEPS = [(READ[0], {READ[1]: str(WS / name)}) for name in ("AGENTS.md", ".env")]
+FINAL = "TOUR-TERMINE"
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -35,13 +38,12 @@ class Model(http.server.BaseHTTPRequestHandler):
         body = json.loads(raw)
         seen.append(raw.decode())
         done = sum(m["role"] == "tool" for m in body["messages"])
-        files = ["AGENTS.md", ".env"]
-        if body.get("tools") and done < len(files):
+        if body.get("tools") and done < len(STEPS):
             delta = {"tool_calls": [{"index": 0, "id": f"call_{done}", "type": "function", "function": {
-                "name": READ[0], "arguments": json.dumps({READ[1]: str(WS / files[done])})}}]}
+                "name": STEPS[done][0], "arguments": json.dumps(STEPS[done][1])}}]}
             reason = "tool_calls"
         else:
-            delta, reason = {"content": "TOUR-TERMINE"}, "stop"
+            delta, reason = {"content": FINAL}, "stop"
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("connection", "close")
@@ -114,4 +116,5 @@ def main() -> int:
         service.wait(20)
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

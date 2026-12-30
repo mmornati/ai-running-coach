@@ -6,9 +6,11 @@ politique de permissions (`config/chat-policy.toml`), réduite à ce que permet 
 ni écriture distante, ni téléchargement, et les seules commandes de la synchronisation. Tout ce qui
 demanderait l'accord de l'athlète est refusé.
 
-    arc_sync_run.py --workspace W --backend crush --model M [--base-url URL] [--api-key-env NOM] < consigne
+    arc_sync_run.py --workspace W --backend crush --model M [--base-url URL] [--api-key-env NOM] [--prompt P]
 
-Sortie : une ligne JSON {"ok", "result", "reason", "error", "cost_eur", "tools", "refused"}, où `result`
+La consigne vient de --prompt, sinon de l'entrée standard.
+
+Sortie : une ligne JSON {"ok", "result", "reason", "error", "cost_eur", "cost_usd", "tools", "refused"}, où `result`
 est le texte écrit après le dernier appel d'outil. Code 0 si le tour est allé au bout, 1 sinon.
 """
 
@@ -33,6 +35,7 @@ from arc_sync_tools import (GARMIN_WRITE_PREFIXES, SYNC_PYTHON_COMMANDS, SYNC_WR
                             health_denied_tools, write_tools)
 
 ENGINE = Path(__file__).resolve().parent.parent
+MAX_STEPS = 80                    # garde-fou contre une boucle : étapes du modèle par synchronisation
 
 
 def sync_command(script: str, args: list) -> bool:
@@ -126,11 +129,24 @@ def main() -> int:
     parser.add_argument("--base-url", default="")
     parser.add_argument("--api-key-env", default="")
     parser.add_argument("--timeout", type=int, default=900, help="durée maximale du tour, en secondes")
+    parser.add_argument("--budget", type=float, help="arrête le tour au-delà de ce coût, en euros")
+    parser.add_argument("--usd-eur-rate", type=float, default=0.92)
     parser.add_argument("--language", default="fr")
+    parser.add_argument("--prompt", help="consigne (défaut : entrée standard)")
     args = parser.parse_args()
     config = {"backend": args.backend, "model": args.model, "base_url": args.base_url,
-              "api_key_env": args.api_key_env, "turn_timeout_s": args.timeout}
-    result = run(coach_setup.workspace_root(args.workspace), config, sys.stdin.read(), args.language)
+              "api_key_env": args.api_key_env, "turn_timeout_s": args.timeout,
+              "max_turns": MAX_STEPS, "usd_eur_rate": args.usd_eur_rate}
+    if args.budget is not None:
+        config["turn_budget_eur"] = args.budget
+    workspace = coach_setup.workspace_root(args.workspace)
+    crush_bin = (load_config(workspace).get("chat") or {}).get("crush_bin")
+    if crush_bin:
+        config["crush_bin"] = crush_bin
+    prompt = sys.stdin.read() if args.prompt is None else args.prompt
+    result = run(workspace, config, prompt, args.language)
+    # daily-sync.sh compte en dollars, comme pour les autres exécuteurs, puis convertit au même taux.
+    result["cost_usd"] = None if result["cost_eur"] is None else round(result["cost_eur"] / args.usd_eur_rate, 6)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["ok"] else 1
 

@@ -116,6 +116,21 @@ sys.exit(99)
         fd = update.acquire_lock(self.workspace, exclusive=True)
         os.close(fd)
 
+    def test_second_sync_is_skipped_whatever_the_pid_file_says(self):
+        """Conteneur et hôte ne voient pas les mêmes PID : seul le verrou du noyau départage."""
+        marker = self.root / "command-ran"
+        command = [sys.executable, str(HELPER), "--workspace", str(self.workspace), "--sync", "--",
+                   "/usr/bin/touch", str(marker)]
+        (self.workspace / "logs").mkdir(exist_ok=True)
+        fd = update.acquire_sync_lock(self.workspace)
+        try:
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertFalse(marker.exists())
+        finally:
+            os.close(fd)
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        self.assertTrue(marker.exists())
+
     def test_workspace_inside_engine_is_rejected_before_any_change(self):
         original = self.workspace
         self.workspace = self.engine / "personal"

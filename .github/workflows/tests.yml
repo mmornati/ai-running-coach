@@ -247,6 +247,7 @@ jobs:
         run: |
           docker build --target crush -t arc-chat:crush deploy/chat
           tests/docker/chat_smoke.sh arc-chat:crush crush
+          tests/docker/chat_smoke.sh arc-chat:crush sync
 
       - name: Image du chat, variante opencode (celle par défaut)
         run: |
