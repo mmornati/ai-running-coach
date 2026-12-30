@@ -40,7 +40,7 @@ your final report.
 ```toml
 [chat]
 enabled = false
-backend = "claude"                 # "claude" | "opencode" | "mock"
+backend = "claude"                 # "claude" | "opencode" | "crush" | "mock"
 model = "claude-sonnet-5-5"        # opencode: provider/model id, e.g. "openrouter/deepseek/deepseek-v4.1-flash"
 base_url = ""                      # opencode + OpenAI-compatible endpoint other than OpenRouter
 api_key_env = "ANTHROPIC_API_KEY"  # NAME of the variable in llm.env / environment
@@ -266,5 +266,10 @@ constant); `--llm anthropic` → chat `claude-sonnet-5-5`, sync `claude-haiku-5-
   answer permission requests after `ctx.decide`/`request_approval`, map text/tool/usage
   events. Pin a tested OpenCode version constant. Verify endpoints against official docs
   / source — never guess.
-- Both: map native tool names → canonical names; emit `file_written` for successful
+- `crush` (experimental, low memory): spawn `crush server` on a Unix socket in a private directory (its API has no
+  authentication). Every tool call goes through a `PreToolUse` hook (`scripts/arc_chat_crush_hook.py`,
+  `on_error: deny`) that asks the adapter over a second socket; approvals are held inside the hook, because a denial
+  through Crush's own permission API ends the turn. Session id in `ctx.backend_state["crush_session_id"]`. Refuses to
+  start when the workspace carries its own Crush configuration.
+- All: map native tool names → canonical names; emit `file_written` for successful
   `fs.write`; `tool_start/tool_end` summaries in French, short; honour `ctx.cancelled`.
