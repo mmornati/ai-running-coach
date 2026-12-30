@@ -47,10 +47,10 @@ RUN case "$(uname -m)" in \
     /opt/bin/crush --version
 
 FROM outils AS binaire-opencode
-ARG OPENCODE_VERSION=1.18.35
+ARG OPENCODE_VERSION=1.19.6
 # Empreintes des archives (champ « digest » de la release GitHub), à changer avec la version.
-ARG OPENCODE_SHA256_X64=c8f888b451f5494a18f858fffb0e0b68f4e4baa9c241761c5f206884f0fa640d
-ARG OPENCODE_SHA256_ARM64=f7f2ba59ee8aa94d388f9696575a32d20e71c2ee48def9f80fc693a60fec6c72
+ARG OPENCODE_SHA256_X64=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057
+ARG OPENCODE_SHA256_ARM64=5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac
 RUN case "$(uname -m)" in \
         x86_64) arch=x64; sum="$OPENCODE_SHA256_X64" ;; \
         aarch64) arch=arm64; sum="$OPENCODE_SHA256_ARM64" ;; \
