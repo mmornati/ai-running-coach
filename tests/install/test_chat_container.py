@@ -60,6 +60,10 @@ class ChatContainerTests(unittest.TestCase):
         self.assertNotIn("ARC_HOME", build)
         self.assertIn("ARG ARC_HOME=", DOCKERFILE)   # compose existants : HOME fixé à la construction
 
+    def test_synchronisation_planifiee_sur_demande(self):
+        self.assertIn('ARC_SYNC_SCHEDULER: "${ARC_SYNC_SCHEDULER:-0}"', COMPOSE)
+        self.assertRegex(DOCKERFILE, r"apt-get install .*\bgit openssh-client\b")
+
     def test_memoire_plafonnee_sans_swap(self):
         limits = re.findall(r'^    (mem_limit|memswap_limit): (\S+)$', COMPOSE, re.M)
         self.assertEqual([k for k, _ in limits], ["mem_limit", "memswap_limit"])

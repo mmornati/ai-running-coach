@@ -13,7 +13,7 @@
 # Usage :
 #   scripts/daily-sync.sh              # exécution (appelée par cron/launchd)
 #   scripts/daily-sync.sh --dry-run    # affiche la commande sans l'exécuter
-#   scripts/daily-sync.sh --runner copilot   # ou claude|codex|opencode|gemini|cursor
+#   scripts/daily-sync.sh --runner copilot   # ou crush|claude|codex|opencode|gemini|cursor
 #   scripts/daily-sync.sh --trigger activity:123,morning   # passé par watch.py
 #
 # Configuration : section [sync] de config/workspace.toml (runner, model, base_url,

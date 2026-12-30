@@ -135,6 +135,56 @@ class SyncSwitchCase(unittest.TestCase):
         self.assertIn("sync openrouter --runner claude --model deepseek/x", self.run_sync("claude-subscription").stdout)
         self.assertEqual(self.run_sync("anthropic", "--runner", "claude").returncode, 2)
 
+    def test_openrouter_with_crush_as_runner(self):
+        self.add_key("OPENROUTER_API_KEY")
+        r = self.run_sync("openrouter", "--runner", "crush", "--model", "deepseek/x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        sync = self.sync_section()
+        self.assertEqual((sync["runner"], sync["model"], sync["api_key_env"]),
+                         ("crush", "openrouter/deepseek/x", "OPENROUTER_API_KEY"))
+        self.assertIn("sync openrouter --runner crush --model openrouter/deepseek/x",
+                      self.run_sync("claude-subscription").stdout)
+
+    # -- daily-sync.sh : Crush
+
+    def crush_run(self, *steps):
+        """Un run complet : faux `crush` (vrai hook de permissions), coût en dollars converti à 0,5."""
+        self.add_key("OPENROUTER_API_KEY")
+        fake = REPO / "tests/data/fixtures/chat/fake_crush.py"
+        self.user.write_text('[sync]\nrunner = "crush"\nmodel = "deepseek/x"\ngit_autocommit = false\n'
+                             'daily_budget_eur = 0.5\n[notifications]\nprovider = "none"\n'
+                             '[chat]\nusd_eur_rate = 0.5\ncrush_bin = "%s"\n' % fake)
+        (self.tmp / "scenario.json").write_text(json.dumps({"*": list(steps)}))
+        (self.tmp / "tok").mkdir(exist_ok=True)
+        env = {k: v for k, v in os.environ.items() if k != "OPENROUTER_API_KEY"}
+        env.update(HOME=str(self.tmp), ARC_WORKSPACE=str(self.ws), ARC_LLM_ENV=str(self.env_file),
+                   GARMIN_TOKENS_DIR=str(self.tmp / "tok"), FAKE_CRUSH_DIR=str(self.tmp))
+        r = subprocess.run(["bash", str(REPO / "scripts/daily-sync.sh")], capture_output=True, text=True,
+                           env=env, timeout=60)
+        self.assertNotIn(SECRET, r.stdout + r.stderr)
+        return r
+
+    def test_crush_run_counts_the_reported_cost_and_stops_at_the_cap(self):
+        done = {"text": "```resume\nSéances : à jour\n```", "cost": 0.4}
+        r = self.crush_run(done)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Séances : à jour", r.stdout)
+        self.assertAlmostEqual(self.spent(), 0.2, places=3)
+        # Reste 0,30 € : le tour s'arrête dès que ce passage les dépasse, et le suivant n'est pas lancé.
+        r = self.crush_run({"tool": "ls", "input": {"path": "."}, "cost": 0.8}, {"sleep": 2, **done, "cost": 0})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertAlmostEqual(self.spent(), 0.6, places=3)
+        r = self.crush_run(done)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Budget quotidien atteint", r.stdout + r.stderr)
+        self.assertAlmostEqual(self.spent(), 0.6, places=3)
+
+    def test_crush_provider_error_is_a_failed_run(self):
+        r = self.crush_run({"error": "HTTP 401 invalid api key"})
+        self.assertNotEqual(r.returncode, 0)
+        log = next((self.ws / "logs").glob("sync-*.log")).read_text()
+        self.assertIn("PROVIDER-ERREUR (openrouter)", log)
+
     # -- daily-sync.sh : Claude Code vers OpenRouter
 
     def openrouter_run(self, usages, opencode_json=None):

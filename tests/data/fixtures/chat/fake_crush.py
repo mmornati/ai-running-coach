@@ -2,7 +2,7 @@
 """Faux binaire `crush` 1.2.1 pour les tests : même API sur socket Unix, évènements calqués sur un vrai flux.
 
 Le hook `PreToolUse` de la configuration est réellement exécuté (sous-processus), comme le fait Crush.
-`FAKE_CRUSH_DIR` : dossier où lire `scenario.json` ({message: [étapes]}) et écrire `calls.jsonl`.
+`FAKE_CRUSH_DIR` : dossier où lire `scenario.json` ({message: [étapes]}, « * » pour tout message) et écrire `calls.jsonl`.
 """
 
 import json
@@ -68,7 +68,8 @@ def run_hook(sid, call_id, step):
 def run(sid, run_id, prompt):
     session = SESSIONS[sid]
     session["is_busy"] = True
-    steps = json.loads((DIR / "scenario.json").read_text(encoding="utf-8")).get(prompt, [])
+    steps = json.loads((DIR / "scenario.json").read_text(encoding="utf-8"))
+    steps = steps.get(prompt, steps.get("*", []))
     done = {"session_id": sid, "run_id": run_id}
     message(sid, "u" + run_id, "user", ("text", {"text": prompt}))
     for n, step in enumerate(steps):

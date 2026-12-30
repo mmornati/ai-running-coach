@@ -299,7 +299,7 @@ Usage :
   ./install.sh --skip-leanproxy   # mode direct (annule --use-leanproxy d'un préréglage)
   ./install.sh --daily-sync       # cron/launchd : sync Garmin aux heures de [sync].times
   ./install.sh --replace-schedule # avec --daily-sync --workspace : remplace aussi la planification de la racine du moteur (migration, #127)
-  ./install.sh --sync-runner CLI  # claude | codex | copilot | opencode | gemini | cursor
+  ./install.sh --sync-runner CLI  # crush | claude | codex | copilot | opencode | gemini | cursor
   ./install.sh --no-daily-sync    # désactive la sync (annule --daily-sync d'un préréglage)
   ./install.sh --remote-control   # service Remote Control (le coach dans la poche)
   ./install.sh --no-remote-control # désactive Remote Control (annule --remote-control d'un préréglage)
@@ -568,8 +568,8 @@ validate_budget() {
 [[ -z "$SYNC_BUDGET" ]] || validate_budget --sync-budget "$SYNC_BUDGET"
 if [[ -n "$SYNC_RUNNER_ARG" ]]; then
     case "$SYNC_RUNNER_ARG" in
-        claude|codex|copilot|opencode|gemini|cursor) ;;
-        *) die "Exécuteur de synchronisation inconnu : « $SYNC_RUNNER_ARG ». Valides : claude, codex, copilot, opencode, gemini, cursor." ;;
+        crush|claude|codex|copilot|opencode|gemini|cursor) ;;
+        *) die "Exécuteur de synchronisation inconnu : « $SYNC_RUNNER_ARG ». Valides : crush, claude, codex, copilot, opencode, gemini, cursor." ;;
     esac
 fi
 if [[ -n "$LLM_PROVIDER" ]]; then

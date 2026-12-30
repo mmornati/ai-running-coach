@@ -71,7 +71,8 @@ des éditeurs, en gardant une **machine « coach »** où vivent le workspace (`
     Les routines cloud s'exécutent dans une VM Anthropic (sans votre `garmin-mcp` ni vos
     fichiers), les tâches planifiées de l'appli de bureau ne tournent que si l'appli est
     ouverte, et les environnements auto-hébergés sont réservés aux plans Team/Enterprise.
-    Sur une machine sans écran, le déclencheur fiable reste le **cron du système**.
+    Sur une machine sans écran, le déclencheur fiable reste le **cron du système**, ou le
+    [conteneur du chat](dashboard/chat.md#synchronisation-dans-le-meme-conteneur) si vous l'utilisez.
 
 ## Architecture recommandée : la machine « coach »
 
