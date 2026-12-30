@@ -224,6 +224,7 @@ permissions, mêmes scripts : météo, ligne de dépense…) mais paie au jeton 
 |---|---|---|
 | `sync anthropic [--model claude-…]` | `claude -p` + API Anthropic, modèle par défaut `claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
 | `sync openrouter [--model …]` | `opencode` + OpenRouter | `OPENROUTER_API_KEY` |
+| `sync openrouter --runner claude [--model …]` | `claude -p` (Claude Code) + modèle OpenRouter | `OPENROUTER_API_KEY` |
 | `sync openrouter-free` | `opencode` + modèle gratuit `:free` ([limites](#essai-gratuit)) | `OPENROUTER_API_KEY` |
 | `sync openai --model … [--base-url URL]` | `opencode` + API compatible OpenAI | `OPENAI_API_KEY` |
 | `sync claude-subscription` | `claude -p` sur votre abonnement Claude (retour en arrière) | aucune |
@@ -239,6 +240,15 @@ Ce que fait la commande :
   `ANTHROPIC_API_KEY=…` (mode 600), ou `python3 scripts/arc_llm.py connect openrouter` pour OpenRouter ;
 - elle signale le changement de facturation : abonnement → clé facturée au jeton, plafonnée par
   `[sync].daily_budget_eur` (0,50 € par jour par défaut, `./install.sh --sync-budget EUR`).
+
+**Claude Code avec un modèle OpenRouter.** `sync openrouter --runner claude` garde l'exécuteur, les permissions
+et les scripts de `sync anthropic`, mais envoie les requêtes au modèle chez OpenRouter. C'est plus léger
+qu'OpenCode : 156 Mo au pic lors d'un essai sur un mini-PC N100 avec DeepSeek v4.1 Flash. À savoir :
+
+- OpenRouter ne garantit ce branchement qu'avec les modèles Claude, et Anthropic ne prend pas en charge les
+  autres modèles dans Claude Code : une mise à jour peut le casser. Revenir : `sync anthropic` ;
+- le coût annoncé par Claude Code est faux pour ces modèles. Le coach compte à la place l'écart du total facturé
+  à votre clé avant et après le passage (un message du chat envoyé pendant ce temps y entre aussi).
 
 **Zéro rétention pour un modèle OpenRouter (ZDR).** Si vous ne l'imposez pas pour tout votre compte OpenRouter,
 vous pouvez l'imposer à un modèle dans `opencode.json`, à la racine du workspace ; le chat et la

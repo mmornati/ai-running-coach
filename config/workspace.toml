@@ -58,7 +58,9 @@ check = true
 runner = "claude"
 # Modèle du runner : optionnel pour "opencode" (format fournisseur/modèle, ex.
 # "openrouter/deepseek/deepseek-v4.1-flash") et pour "claude" en mode API
-# (passé à `--model`). Vide = le modèle par défaut du compte connecté.
+# (passé à `--model`). Vide = le modèle par défaut du compte connecté. "claude" avec
+# api_key_env = "OPENROUTER_API_KEY" : Claude Code appelle ce modèle chez OpenRouter
+# (obligatoire dans ce cas, ex. "deepseek/deepseek-v4.1-flash-1214").
 model = ""
 # Point d'accès d'une API compatible OpenAI autre qu'OpenRouter (runner "opencode").
 base_url = ""

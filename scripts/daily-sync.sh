@@ -378,6 +378,36 @@ load_llm_env() {
     [[ "${#RUNNER_ENV[@]}" -gt 0 ]]
 }
 
+# Runner claude + OPENROUTER_API_KEY : Claude Code reste l'exécuteur (mêmes outils, mêmes permissions),
+# seules ses requêtes au modèle partent chez OpenRouter, par son API compatible Anthropic.
+claude_via_openrouter() { [[ "$RUNNER" == "claude" && "$API_KEY_ENV" == "OPENROUTER_API_KEY" ]]; }
+
+# Traduit la clé lue par load_llm_env en variables de Claude Code. ANTHROPIC_API_KEY est vidée exprès :
+# une clé Anthropic héritée passerait avant le jeton OpenRouter. Tous les rôles (alias, sous-agents,
+# tâches de fond) visent le même modèle : sans cela, un sous-agent partirait sur un modèle Claude facturé.
+openrouter_env_for_claude() {
+    claude_via_openrouter || return 0
+    local key="${RUNNER_ENV[${#RUNNER_ENV[@]}-1]#*=}" model="${SYNC_MODEL#openrouter/}" routing
+    # Préférences de fournisseur (zdr, data_collection…) : même fichier que le chat, voir docs/choisir-son-ia.md.
+    routing="$(python3 -c '
+import json, os, sys
+path, model = sys.argv[1:3]
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as fh:
+        node = json.load(fh)
+    for name in ("provider", "openrouter", "models", model, "options", "provider"):
+        node = node.get(name) or {}
+    if node:
+        print(json.dumps({"provider": node}))' "$ARC_WORKSPACE/opencode.json" "$model" 2>/dev/null)" \
+        || die "opencode.json du workspace illisible : les réglages de confidentialité (ZDR) ne peuvent pas être appliqués — synchronisation abandonnée."
+    RUNNER_ENV=("ANTHROPIC_BASE_URL=https://openrouter.ai/api" "ANTHROPIC_AUTH_TOKEN=$key" "ANTHROPIC_API_KEY="
+        "ANTHROPIC_DEFAULT_OPUS_MODEL=$model" "ANTHROPIC_DEFAULT_SONNET_MODEL=$model"
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL=$model" "ANTHROPIC_DEFAULT_FABLE_MODEL=$model"
+        "CLAUDE_CODE_SUBAGENT_MODEL=$model" "CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1"
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+    [[ -z "$routing" ]] || RUNNER_ENV+=("CLAUDE_CODE_EXTRA_BODY=$routing")
+}
+
 # ---------------------------------------------------------------------------
 # Runner opencode : configuration locale au projet
 # ---------------------------------------------------------------------------
@@ -650,6 +680,31 @@ over_budget() {
     awk -v s="$(spent_today_eur)" -v b="$DAILY_BUDGET_EUR" 'BEGIN { exit !(s + 0 >= b + 0) }'
 }
 
+# Total facturé à la clé OpenRouter (USD), vide si illisible. Claude Code ne connaît pas les tarifs
+# d'OpenRouter et annonce un coût cent fois trop haut : on compte l'écart de ce total avant / après le
+# run (un message du chat envoyé pendant ce temps y entre aussi). La clé passe par l'environnement.
+openrouter_usage() {
+    env "${RUNNER_ENV[@]}" python3 -c '
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import arc_llm
+try:
+    status, body = arc_llm._http_json("GET", arc_llm.base_url() + "/api/v1/key", bearer=os.environ["ANTHROPIC_AUTH_TOKEN"])
+    print("%.6f" % float(body["data"]["usage"]) if status == 200 else "")
+except Exception:
+    print("")' "$ARC_ENGINE_ROOT/scripts" 2>/dev/null || true
+}
+
+# Coût réel du run : <total avant>. OpenRouter met quelques secondes à compter les dernières requêtes.
+openrouter_run_cost() {
+    local before="$1" after=""
+    [[ -n "$before" ]] || return 0
+    sleep "${ARC_OPENROUTER_SETTLE_S:-10}"
+    after="$(openrouter_usage)"
+    [[ -n "$after" ]] || return 0
+    awk -v a="$after" -v b="$before" 'BEGIN { d = a - b; printf "%.6f", (d > 0 ? d : 0) }'
+}
+
 record_spend() {
     local cost_usd="$1"
     if [[ -n "$SUBSCRIPTION_ID" ]]; then
@@ -757,6 +812,8 @@ provider_label() {
     if [[ "$RUNNER" == "opencode" && -n "$SYNC_MODEL" ]]; then
         local p="${SYNC_MODEL%%/*}"
         printf '%s' "${p:-fournisseur LLM}"
+    elif claude_via_openrouter; then
+        printf 'OpenRouter'
     else
         printf 'Anthropic'
     fi
@@ -789,7 +846,12 @@ build_command() {
                 # traitement, donc bloc ```resume et détection 401 Garmin inchangés.
                 OUTPUT_KIND="claude-json"
                 CMD+=(--output-format json)
-                [[ -z "$SYNC_MODEL" ]] || CMD+=(--model "$SYNC_MODEL")
+                if claude_via_openrouter; then
+                    [[ -n "$SYNC_MODEL" ]] || die "[sync].model est obligatoire avec OPENROUTER_API_KEY (ex. deepseek/deepseek-v4.1-flash-1214)."
+                    CMD+=(--model "${SYNC_MODEL#openrouter/}")
+                elif [[ -n "$SYNC_MODEL" ]]; then
+                    CMD+=(--model "$SYNC_MODEL")
+                fi
             else
                 CMD+=(--output-format text)
             fi
@@ -1477,6 +1539,9 @@ main() {
             || die "Gemini : serveur MCP $MCP_SERVER_NAME absent de .gemini/settings.json — relancez ./install.sh (ou l'installation guidée)."
     fi
     # La clé n'est passée qu'à CE process (env), jamais exportée ici.
+    openrouter_env_for_claude
+    local usage_before=""
+    if claude_via_openrouter; then usage_before="$(openrouter_usage)"; fi
     if [[ "${#RUNNER_ENV[@]}" -gt 0 ]]; then
         exec_cmd=(env "${RUNNER_ENV[@]}" "${exec_cmd[@]}")
     fi
@@ -1512,7 +1577,14 @@ main() {
         printf '%s\n' "$output" >> "$LOG_FILE"
         [[ -z "$provider_error" ]] || printf 'PROVIDER-ERREUR (%s) : %s\n' "$(provider_label)" "$provider_error" >> "$LOG_FILE"
         printf '%s\n' "$raw_output" >> "$LOG_FILE"
-        record_spend "$(printf '%s\n' "$raw_output" | runner_output cost)"
+        if claude_via_openrouter; then
+            local real_cost
+            real_cost="$(openrouter_run_cost "$usage_before")"
+            [[ -n "$real_cost" ]] || warn "Coût OpenRouter illisible : ce run n'est pas compté dans le plafond quotidien."
+            record_spend "$real_cost"
+        else
+            record_spend "$(printf '%s\n' "$raw_output" | runner_output cost)"
+        fi
     fi
     # Pied de run : code et durée, lus par scripts/arc_sync_status.py (vue « Synchro »).
     echo "===== $(date '+%F %T') — fin code=$rc durée=$((SECONDS - run_started))s =====" >> "$LOG_FILE"
