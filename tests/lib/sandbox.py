@@ -67,7 +67,8 @@ def _gitignored_paths() -> set:
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return set(PERSONAL_FALLBACK)
-    # `__pycache__` reste copié (imports plus rapides) ; `tree()` ne le compare pas.
+    # `__pycache__` reste copié : sinon le premier import dans le bac à sable le
+    # crée et fausse les tests qui vérifient qu'une commande n'écrit rien.
     return {p for p in out.split("\0") if p and "__pycache__" not in p} | PERSONAL_FALLBACK
 
 
@@ -355,8 +356,8 @@ class Sandbox:
     def tree(self, *roots: Path) -> dict:
         """Empreinte d'un arbre : chemin relatif → contenu ou cible du lien.
 
-        Sert aux tests d'idempotence et de dry-run. Les `__pycache__` sont ignorés : Python en crée au
-        premier import, selon les tests déjà passés sur la machine.
+        Sert aux tests d'idempotence et de dry-run. Les `__pycache__` sont exclus : Python
+        les écrit au premier import, et leur présence dépend de l'ordre des tests.
         """
         snapshot = {}
         for root in roots or (self.home, self.repo):
@@ -364,9 +365,9 @@ class Sandbox:
             if not root.exists():
                 continue
             for path in sorted(root.rglob("*")):
-                key = str(path.relative_to(self.root))
                 if "__pycache__" in path.parts:
                     continue
+                key = str(path.relative_to(self.root))
                 if path.is_symlink():
                     snapshot[key] = f"-> {os.readlink(path)}"
                 elif path.is_dir():

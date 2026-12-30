@@ -9,6 +9,8 @@ relit `[sync]` à chaque exécution : le passage suivant utilise déjà le nouve
   arc_llm.py sync                         état actuel (même chose que `sync status`)
   arc_llm.py sync anthropic [--model M]   runner claude + clé ANTHROPIC_API_KEY (facturé au jeton)
   arc_llm.py sync openrouter [--model M]  runner opencode + clé OPENROUTER_API_KEY
+  arc_llm.py sync openrouter --runner claude --model M   Claude Code comme exécuteur, modèle chez OpenRouter
+                                          (bien moins de mémoire qu'OpenCode)
   arc_llm.py sync openrouter-free         idem, modèle gratuit « :free » (quota limité)
   arc_llm.py sync openai --model M [--base-url URL]   runner opencode + clé OPENAI_API_KEY
   arc_llm.py sync claude-subscription     retour à l'abonnement Claude (Claude Code connecté, sans clé)
@@ -78,6 +80,8 @@ def choice_of(sync: Dict[str, Any]) -> str:
         return "claude-subscription" + model_opt
     if runner == "claude" and key == "ANTHROPIC_API_KEY":
         return "anthropic" + model_opt
+    if runner == "claude" and key == "OPENROUTER_API_KEY" and model:
+        return "openrouter --runner claude" + model_opt
     if runner == "opencode" and key == "OPENROUTER_API_KEY":
         return ("openrouter-free" if arc_llm.is_openrouter_free_model(model) else "openrouter") + model_opt
     if runner == "opencode" and key == "OPENAI_API_KEY" and model:
@@ -85,7 +89,7 @@ def choice_of(sync: Dict[str, Any]) -> str:
     return ""
 
 
-def target(choice: str, model: str, base_url: str) -> Tuple[Optional[Dict[str, str]], str]:
+def target(choice: str, model: str, base_url: str, runner: str = "opencode") -> Tuple[Optional[Dict[str, str]], str]:
     """Valeurs [sync] visées, ou (None, message d'erreur)."""
     if choice == "claude-subscription":
         if model and "/" in model:
@@ -100,6 +104,9 @@ def target(choice: str, model: str, base_url: str) -> Tuple[Optional[Dict[str, s
                 "opencode_data_dir": ""}, ""
     if choice in ("openrouter", "openrouter-free"):
         model = model or entry.get("sync_model") or ""
+        if runner == "claude":
+            return {"runner": "claude", "model": model[len("openrouter/"):] if model.startswith("openrouter/") else model,
+                    "base_url": "", "api_key_env": "OPENROUTER_API_KEY", "opencode_data_dir": ""}, ""
         if not model.startswith("openrouter/"):
             model = "openrouter/" + model
         if choice == "openrouter-free" and not arc_llm.is_openrouter_free_model(model):
@@ -146,7 +153,10 @@ def run(args: argparse.Namespace) -> int:
                   sync={k: _s(current.get(k)) for k in KEYS}, description=describe(current))
         return EXIT_OK
 
-    wanted, error = target(choice, _s(args.model), _s(args.base_url))
+    if args.runner and choice != "openrouter":
+        out.final(False, "--runner ne s'utilise qu'avec openrouter.", error="usage")
+        return EXIT_USAGE
+    wanted, error = target(choice, _s(args.model), _s(args.base_url), args.runner or "opencode")
     if wanted is None:
         out.final(False, error, error="usage")
         return EXIT_USAGE
@@ -225,6 +235,8 @@ def add_parser(sub: Any) -> None:
     sy = sub.add_parser("sync", help="changer l'IA de la synchronisation seule (sans toucher au chat)")
     sy.add_argument("provider", nargs="?", choices=CHOICES, help="cible ; sans argument : état actuel")
     sy.add_argument("--model", help="modèle (anthropic : claude-… ; openrouter : ID OpenRouter ; openai : obligatoire)")
+    sy.add_argument("--runner", choices=("opencode", "claude"),
+                    help="avec openrouter : exécuteur (défaut : opencode ; claude = Claude Code, plus léger)")
     sy.add_argument("--base-url", help="avec openai : API compatible OpenAI autre que api.openai.com")
     sy.add_argument("--dry-run", action="store_true", help="montre les changements sans rien écrire")
     sy.add_argument("--json", action="store_true", help="un objet JSON (jamais de valeur de clé)")
