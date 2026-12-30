@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Un tour de coach sans personne devant l'écran, par la même couche que le chat.
+
+La synchronisation automatique passe ici par le backend choisi (`crush`, `opencode`), avec la même
+politique de permissions (`config/chat-policy.toml`). Une seule différence : tout ce qui demanderait
+l'accord de l'athlète est refusé.
+
+    arc_sync_run.py --workspace W --backend crush --model M [--base-url URL] [--api-key-env NOM] < consigne
+
+Sortie : une ligne JSON {"ok", "result", "reason", "error", "cost_eur", "tools", "refused"}, où `result`
+est le texte écrit après le dernier appel d'outil. Code 0 si le tour est allé au bout, 1 sinon.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import coach_setup
+from arc_chat_backend import BackendError, TurnContext, load_backend
+from arc_chat_policy import Policy
+from arc_sync_tools import SYNC_WRITE_PATHS
+
+ENGINE = Path(__file__).resolve().parent.parent
+
+
+def run(workspace: Path, config: dict, prompt: str, language: str = "fr", trace=None) -> dict:
+    """Exécute le tour et rend le résultat ; le serveur du backend est toujours arrêté."""
+    # Hérité par les scripts que lance le modèle : ils refusent alors ce qui agit hors des données.
+    os.environ["ARC_LLM_SANDBOX"] = "1"
+    config = {**config, "headless": True}
+    out = {"ok": False, "result": "", "reason": "", "error": "", "cost_eur": None, "tools": 0, "refused": []}
+    text: list = []
+    lock = threading.Lock()
+    policy = Policy.load(ENGINE, workspace)
+    policy.arc_files = tuple(p for p in SYNC_WRITE_PATHS if p.startswith(".arc/"))
+    index_rules = policy.shell_scripts["scripts/arc_index.py"]
+    index_rules["read_options"] = [*index_rules.get("read_options", ()), "--garmin-gear-json"]
+
+    def emit(kind: str, payload: dict) -> None:
+        with lock:
+            if trace:
+                trace(kind, payload)
+            if kind == "text_delta":
+                text.append(payload.get("text") or "")
+            elif kind == "tool_start":
+                out["tools"] += 1
+                text.clear()
+            elif kind == "usage":
+                out["cost_eur"] = payload.get("cost_eur")
+            elif kind == "error":
+                out["error"] = str(payload.get("message") or "")
+            elif kind == "done":
+                out["reason"] = str(payload.get("reason") or "")
+
+    def decide(tool: str, tool_input: dict) -> str:
+        verdict = policy.decide(tool, tool_input)
+        if verdict != "allow":
+            with lock:
+                out["refused"].append({"tool": tool, "verdict": verdict, "input": str(tool_input)[:200]})
+        return "allow" if verdict == "allow" else "deny"      # personne pour approuver
+
+    backend = load_backend(str(config.get("backend") or "crush"), workspace, config)
+    ctx = TurnContext(session_id="sync-" + uuid.uuid4().hex[:8], workspace=workspace, config=config, emit=emit,
+                      decide=decide, request_approval=lambda *_: "deny", language=language,
+                      shell_hint=policy.shell_hint, shell_refused_arg=policy.shell_refused_arg)
+    previous = signal.signal(signal.SIGTERM, lambda *_: ctx.cancelled.set())
+    try:
+        backend.run_turn(ctx, prompt)
+    except BackendError as exc:
+        out["error"] = str(exc)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        backend.shutdown()
+    out["result"] = "".join(text).strip()
+    out["ok"] = out["reason"] == "end_turn" and not out["error"] and bool(out["result"])
+    return out
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--workspace", required=True, type=Path)
+    parser.add_argument("--backend", default="crush", choices=("crush", "opencode"))
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--base-url", default="")
+    parser.add_argument("--api-key-env", default="")
+    parser.add_argument("--timeout", type=int, default=900, help="durée maximale du tour, en secondes")
+    parser.add_argument("--language", default="fr")
+    args = parser.parse_args()
+    config = {"backend": args.backend, "model": args.model, "base_url": args.base_url,
+              "api_key_env": args.api_key_env, "turn_timeout_s": args.timeout}
+    result = run(coach_setup.workspace_root(args.workspace), config, sys.stdin.read(), args.language)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

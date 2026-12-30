@@ -253,6 +253,9 @@ class Policy:
                                           for v in _as_list(merged["shell"].get("arc_read_dirs")))
                               if d.startswith(".arc/") and ".." not in d.split("/")
                               and not (d + "/").startswith(".arc/chat/")]
+        # Fichiers de `.arc/` ouverts un par un (lecture par un script, écriture) : vide dans le chat, posé par
+        # `arc_sync_run.py` pour la réponse brute que la synchronisation passe à `arc_index.py`.
+        self.arc_files: tuple = ()
         self.shell_scripts = _script_rules(rules or {}) or {k: dict(v) for k, v in DEFAULT_SCRIPTS.items()}
         self.fetch_domains = [d.lower() for d in _as_list(merged["web"].get("fetch_domains"))]
         # Verdict hors liste : une valeur inconnue vaut refus.
@@ -402,6 +405,8 @@ class Policy:
         rel = resolve_workspace_path(self.workspace, raw)
         if rel is None or self._secret(rel) or "/" not in rel:
             return "deny"
+        if rel in self.arc_files:
+            return "allow"
         # Jamais de code exécutable dans les dossiers de données : le chat écrit des documents.
         if rel.lower().endswith(EXECUTABLE_SUFFIXES):
             return "deny"
@@ -580,7 +585,7 @@ class Policy:
 
     def _arc_readable(self, rel: str) -> bool:
         low = rel.casefold()
-        return any(low.startswith(d + "/") for d in self.arc_read_dirs)
+        return rel in self.arc_files or any(low.startswith(d + "/") for d in self.arc_read_dirs)
 
     def shell_refused_arg(self, command: str) -> str:
         """Argument qui fait refuser une commande dont la FORME est bonne (script autorisé, sans
