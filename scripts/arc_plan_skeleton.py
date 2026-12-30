@@ -35,6 +35,11 @@ volume du squelette est celui de la COURSE À PIED : le renforcement s'ajoute, h
   en route AVANT le gabarit (semaine allégée tous les N comme le gabarit). Par défaut (#204) elles
   FONT MONTER le volume (+`LEAD_IN_RAMP_PCT` %/semaine, plafonné par R2/R3) et le gabarit part du
   volume atteint ; `lead_in="flat"` les garde au volume tenu (#190).
+- `progression="build"` (#372, `held` par défaut) → c'est le BLOC qui construit le volume : la semaine 1
+  vaut le volume tenu, chaque semaine pleine monte au plus du seuil R2/R3 face à la DERNIÈRE SEMAINE
+  PLEINE, vers un pic borné par la course et les heures disponibles. R2/R3 `mean4` avertit alors souvent.
+- `long_run_target_s` (#372) → la sortie longue vise une durée au pic, à +10 % au plus d'une semaine
+  pleine à l'autre, au lieu de la part et du plafond en minutes du gabarit. R6 avertit au-delà de son seuil.
 - Contrôle face aux exigences de la course (#204, `race_demand`) : pic, D+, sortie longue
   comparés aux cibles du score Trail Shape ; un écart fort est AVERTI, jamais corrigé en silence.
 - Pas d'historique exploitable (< `MIN_HELD_DURATION_S` par semaine en moyenne) →
@@ -103,6 +108,10 @@ ROUND_S = 60                         # durées arrondies à la minute
 ROUND_ELEV_M = 10                    # D+ arrondi à la dizaine de mètres
 LEAD_IN_MODES = ("ramp", "flat")     # mise en route qui monte (défaut, #204) ou au volume tenu (#190)
 LEAD_IN_RAMP_PCT = 4.0               # hausse visée par semaine de mise en route, plafonnée par R2/R3 (approximation du projet)
+PROGRESSION_MODES = ("held", "build")  # bloc au volume tenu (défaut, #189) ou bloc qui construit le volume (#372)
+LONG_RUN_STEP_MAX_PCT = 10.0         # hausse max de la sortie longue visée entre semaines pleines (seuil de R8, en durée)
+LONG_RUN_SHARE_CEILING_PCT = 60.0    # part max de la sortie longue visée dans la semaine (approximation du projet)
+HELD_SPREAD_RATIO = 0.5              # semaine tenue à plus de 50 % de la moyenne : volume tenu irrégulier (approximation du projet)
 DEMAND_WARN_RATIO = 0.75             # sous ce ratio squelette / exigence de course : avertissement (approximation du projet)
 
 DAY_NAMES_FR = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
@@ -157,6 +166,25 @@ ASSUMPTIONS = {
         "bouge pas. Le taux de hausse est une approximation du projet ; R2/R3 restent la référence. Choix de "
         "conception du projet : un étirement du gabarit au-delà de ses bornes n'est pas vérifié par "
         "`validate_template`."),
+    "progression": (
+        "Mode `held` (défaut) : règle de #189, le pic se déduit du volume tenu. Mode `build` (#372) : la "
+        "semaine 1 vaut le volume tenu, puis les semaines pleines montent d'un pas régulier, le plus petit qui "
+        "atteint le pic visé, jamais au-delà des seuils R2 (durée) et R3 (D+) face à la dernière semaine PLEINE. "
+        "Pic visé : cible hebdomadaire de la course (`race_demand`) si elle est évaluable, sinon le milieu de la "
+        "fourchette indicative du gabarit ; jamais au-delà du haut de cette fourchette ni des heures disponibles "
+        "(`--max-hours`, sinon le profil), jamais une baisse sous le volume tenu sauf plafond d'heures. "
+        "Les semaines allégées, l'affûtage et l'après-course gardent les proportions du gabarit. Face à la "
+        "moyenne de 4 semaines (`mean4`), R2/R3 AVERTISSENT souvent : l'avertissement reste affiché, la semaine "
+        "n'est pas réduite ; si R2/R3 sont réglées sur `block`, elles réduisent la semaine comme ailleurs. "
+        "Plus exigeant que `held` : choix explicite de l'athlète, pas une recommandation. Approximation du projet."),
+    "long_run_target": (
+        "`--long-run-target-hours` (#372) : durée visée au pic. Départ = plus longue sortie des 30 derniers jours "
+        "(index, ou `--held-long-run-hours`), sinon la part du gabarit ; hausse d'au plus "
+        f"{LONG_RUN_STEP_MAX_PCT:g} % d'une semaine pleine à la suivante (le seuil de R8, appliqué ici à la DURÉE ; R8 "
+        f"compare des distances) ; jamais plus de {LONG_RUN_SHARE_CEILING_PCT:g} % de la semaine (approximation du "
+        "projet). Le plafond en minutes du gabarit ne s'applique plus aux semaines de construction ; semaine allégée = "
+        "facteur du gabarit × la dernière sortie longue. 25-35 % du volume reste la recommandation courante : R6 "
+        "avertit au-delà de son seuil. Affûtage et après-course : règle du gabarit."),
     "race_demand": (
         "Contrôle face aux exigences de la course (#204) : les CIBLES sont celles du score Trail Shape "
         "(`arc_trail_shape` : volume hebdomadaire en km-effort, plus longue sortie, D+ max d'une séance — "
@@ -292,6 +320,15 @@ def held_from_index(conn, today: date) -> dict:
     return held_from_weeks(weeks, "index")
 
 
+def longest_run_s(conn, today: date) -> Optional[float]:
+    """Plus longue sortie (durée, s) des `SPIKE_WINDOW_DAYS` jours avant `today`, famille course à pied."""
+    start = today - timedelta(days=G.SPIKE_WINDOW_DAYS)
+    rows = conn.execute("SELECT sport, duration_s FROM activity WHERE date >= ? AND date < ?",
+                        (start.isoformat(), today.isoformat())).fetchall()
+    runs = [dur for sport, dur in rows if dur and G.M.sport_family(sport) == "run"]
+    return float(max(runs)) if runs else None
+
+
 def declared_held(hours: Optional[float], elevation_m: Optional[float], distance_km: Optional[float] = None) -> dict:
     week = {"duration_s": float(hours) * 3600.0 if hours else 0.0, "elevation_gain_m": float(elevation_m or 0.0),
             "distance_m": float(distance_km or 0.0) * 1000.0, "has_any_activity": bool(hours)}
@@ -381,8 +418,9 @@ def _round(value: float, step: int) -> int:
 
 
 def _split_duration(total_s: float, long_idx: Optional[int], roles: List[str], share_pct: float,
-                    cap_min: float) -> List[int]:
-    """Durées (s) des créneaux course à pied, dans l'ordre de `roles` (`long`/`quality`/`easy`)."""
+                    cap_min: float, long_target_s: Optional[float] = None) -> List[int]:
+    """Durées (s) des créneaux course à pied, dans l'ordre de `roles` (`long`/`quality`/`easy`).
+    `long_target_s` (#372) remplace la part et le plafond du gabarit pour la sortie longue."""
     total = _round(total_s, ROUND_S)
     if not roles or total <= 0:
         return [0] * len(roles)
@@ -393,6 +431,9 @@ def _split_duration(total_s: float, long_idx: Optional[int], roles: List[str], s
         # pour ≥ 4 séances) ne suffit pas, d'où un plancher à 1,15 × la part égale (approximation du projet).
         floor_share = 100.0 / len(roles) * LONG_RUN_FLOOR_FACTOR
         long_s = min(total * max(share_pct, floor_share) / 100.0, cap_min * 60.0)
+        if long_target_s:
+            ceiling = total * LONG_RUN_SHARE_CEILING_PCT / 100.0
+            long_s = min(long_target_s, (int(ceiling) // ROUND_S) * ROUND_S)
         if len(roles) == 1:
             long_s = total
         durations[long_idx] = long_s
@@ -502,11 +543,14 @@ def make_week(spec: dict, scale_d: float = 1.0, scale_e: float = 1.0, no_quality
             roles.append("easy")
         role_days.append(d)
     long_idx = roles.index("long") if "long" in roles else None
-    durations = _split_duration(target_s, long_idx, roles, rec["long_run_share_pct"], rec["long_run_cap_min"])
+    durations = _split_duration(target_s, long_idx, roles, rec["long_run_share_pct"], rec["long_run_cap_min"],
+                               spec.get("long_target_s"))
     elevs = _split_elevation(target_e, durations, long_idx) if target_e else [0] * len(roles)
     if long_idx is not None and len(roles) > 1 and durations[long_idx] < max(
             d for i, d in enumerate(durations) if i != long_idx):
-        flags.append("la sortie longue n'est pas la plus longue séance (plafond de durée du gabarit).")
+        flags.append("la sortie longue n'est pas la plus longue séance ("
+                     + ("sortie longue visée encore courte" if spec.get("long_target_s") else "plafond de durée du gabarit")
+                     + ").")
 
     easy_intensity = "recovery" if typ in (TYPE_RECOVERY, TYPE_POST_RACE) else "endurance"
     primary = spec["sport"]
@@ -612,6 +656,7 @@ def _is_rebound(entry: dict, violation: Optional[dict], rebound_ref: Optional[di
     """Reprise après une semaine allégée avec `r2_volume_reference = "previous_week"` : le dépassement
     face à la semaine allégée est mécanique (100 / 80 = +25 %), comme `arc_plan_templates` le traite
     (#189) — pas de réduction tant que la reprise reste sous la dernière semaine non allégée + seuil.
+    Le mode `build` (#372) s'en sert pendant toute la montée : la référence y est la dernière semaine pleine.
     Le `warn` reste dans le verdict (`arc_guardrails.py check` l'avertira aussi sur l'historique réel)."""
     if violation is None or rebound_ref is None or violation["severity"] == "block":
         return False
@@ -624,7 +669,7 @@ def settle_week(spec: dict, chain: List[dict], prior: List[dict], context_factor
     """Génère la semaine, l'évalue, l'ajuste (R2/R3 → réduction ; `block` → sans qualité puis −10 %).
 
     `rebound_ref` : totaux de la dernière semaine non allégée quand la semaine suit une semaine allégée
-    avec la référence `previous_week` (voir `_is_rebound`). Rend `(entrée | None, verdict compact,
+    avec la référence `previous_week`, ou pendant la montée du mode `build` (voir `_is_rebound`). Rend `(entrée | None, verdict compact,
     ajustements)`. `None` = blocage persistant."""
     scale_d = scale_e = 1.0
     no_quality = False
@@ -919,15 +964,68 @@ def _ramp_target(last_build: float, chain: List[dict], chain_types: List[str], k
     return target, cut
 
 
+def _climb(last: float, goal: float, steps: int, limit_pct: float, step: int) -> float:
+    """Semaine pleine suivante (#372) : pas géométrique régulier qui atteint `goal` en `steps` semaines, jamais
+    au-delà de `limit_pct` face à `last`. Arrondi par défaut au pas des créneaux : ne repasse jamais le seuil."""
+    if goal <= last:
+        return goal
+    factor = min((goal / last) ** (1.0 / max(steps, 1)), (1 + limit_pct / 100.0) * CAP_MARGIN)
+    return float(int((last * factor + 1e-6) // step) * step)
+
+
+def _build_goals(held: dict, objective: Optional[dict], race_date: date, template: dict, availability: dict,
+                 sport: str) -> dict:
+    """Pic VISÉ du mode `build` (#372) : `{duration_s, elevation_m, source}`. Exigence de la course (mêmes cibles
+    que `race_demand`) si évaluable, sinon milieu de la fourchette indicative ; borné par le haut de cette
+    fourchette et par les heures disponibles. Sans cible de D+, le D+ suit la même proportion que la durée."""
+    import arc_trail_shape as TS
+    obj = objective or {}
+    held_s, held_e = held["duration_s"], held["elevation_gain_m"]
+    ind = template["peak_week_indicative"]["duration_h"]
+    goal_s, source = (ind["min"] + ind["max"]) / 2 * 3600.0, "template_indicative"
+    goal_e = None
+    same_race = obj.get("race_date") in (None, race_date.isoformat())
+    if obj.get("distance_m") and same_race:
+        race_e = (obj.get("elevation_gain_m") or 0.0) if sport == "trail" else 0.0
+        effort = TS._race_effort_km(obj["distance_m"], race_e)
+        week_km = TS.weekly_volume_target_km(effort)
+        climb_km = week_km * (race_e / 100.0) / effort if effort else 0.0
+        goal_e = climb_km * 100.0 or None
+        if held.get("distance_m"):
+            goal_s, source = (week_km - climb_km) * 1000.0 / (held["distance_m"] / held_s), "race_demand"
+    if goal_s > ind["max"] * 3600.0:
+        goal_s, source = ind["max"] * 3600.0, "template_indicative_max"
+    if goal_s < held_s:
+        goal_s, source = held_s, "held"
+    max_s = availability.get("max_weekly_s")
+    if max_s and goal_s > max_s:
+        goal_s, source = float(max_s), "max_hours"
+    if goal_e is None:
+        goal_e = held_e * goal_s / held_s
+    return {"duration_s": goal_s, "elevation_m": max(goal_e, held_e), "source": source}
+
+
+def _held_is_irregular(held: dict) -> bool:
+    mean = held["duration_s"]
+    return any(abs((w.get("duration_s") or 0.0) - mean) > HELD_SPREAD_RATIO * mean for w in held["weeks"])
+
+
 def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, availability: dict,
                    gconf: dict, context_factory: Callable, location: str = "à définir", objective: Optional[dict] = None,
                    templates: Optional[List[dict]] = None, lead_in: str = "ramp", lead_in_weeks: Optional[int] = None,
-                   race_time: Optional[dict] = None) -> dict:
+                   race_time: Optional[dict] = None, progression: str = "held",
+                   long_run_target_s: Optional[float] = None, held_long_run_s: Optional[float] = None) -> dict:
     """Squelette complet. PURE (le `context_factory` est le seul accès au monde extérieur).
 
     `lead_in` : `ramp` (défaut, #204) ou `flat` (#190). `lead_in_weeks` : nombre MINIMAL de semaines de mise en
     route demandé (le gabarit est raccourci d'autant, jamais sous `weeks.min`). `race_time` :
-    `{"seconds", "source"}` du temps de course prévu (information du contrôle `race_demand`)."""
+    `{"seconds", "source"}` du temps de course prévu (information du contrôle `race_demand`).
+    `progression` : `held` (défaut) ou `build` (#372). `long_run_target_s` : sortie longue visée au pic ;
+    `held_long_run_s` : plus longue sortie récente, son point de départ."""
+    if progression not in PROGRESSION_MODES:
+        raise SkeletonError(f"--progression : {' ou '.join(PROGRESSION_MODES)} attendu, « {progression} » reçu.")
+    if progression == "build" and lead_in == "flat":
+        raise SkeletonError("--progression build : incompatible avec --lead-in flat (la mise en route fait partie de la montée).")
     if lead_in not in LEAD_IN_MODES:
         raise SkeletonError(f"--lead-in : {' ou '.join(LEAD_IN_MODES)} attendu, « {lead_in} » reçu.")
     if lead_in_weeks is not None and lead_in_weeks < 0:
@@ -969,7 +1067,8 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
                 "de mise en route jusqu'à cette course).")
         lead = lead_in_weeks
     n_eff = n_weeks - lead
-    ramp = lead_in == "ramp" and lead > 0
+    building = progression == "build"
+    ramp = lead_in == "ramp" and lead > 0 and not building
     resolved = PT.resolve_weeks(template, n_eff, with_recovery=True)
     pre = [w for w in resolved if not w["post_race"]]
     post = [w for w in resolved if w["post_race"]]
@@ -978,7 +1077,21 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
     peak_s: Optional[float] = None
     peak_e: Optional[float] = None
     capped = False
-    if not ramp:
+    goals: Optional[dict] = None
+    if building:
+        goals = _build_goals(held, objective, race_date, template, availability, sport)
+        capped = goals["source"] == "max_hours"
+        if sport == "trail" and held_e <= 0:
+            warnings.append("D+ tenu nul sur les 4 dernières semaines : D+ cible non dérivable (R3 non vérifiable) "
+                            "— `--held-elevation-m` si l'athlète en fait réellement.")
+        elif sport == "trail" and held_e * gconf["r3_elevation_increase_max_pct"] / 100.0 < ROUND_ELEV_M:
+            warnings.append(f"D+ tenu très bas ({round(held_e)} m) : une hausse sous le seuil R3 est plus petite que l'arrondi "
+                            f"({ROUND_ELEV_M} m), le D+ du bloc ne monte donc pas ; à construire à la main avec l'athlète.")
+        if _held_is_irregular(held):
+            warnings.append("volume tenu irrégulier (une des 4 dernières semaines s'écarte de plus de "
+                            f"{HELD_SPREAD_RATIO * 100:g} % de la moyenne : coupure, course ou reprise) : le mode `build` part "
+                            "de cette moyenne, à confirmer avec l'athlète avant tout bloc qui monte.")
+    elif not ramp:
         peak_s, peak_e, capped, peak_warnings = _derive_peak(held_s, held_e, "held_flat" if lead else "held",
                                                              factors, availability, template, sport)
         warnings += peak_warnings
@@ -1013,6 +1126,12 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
     # Dernière semaine de construction de la mise en route (#204) : départ de la rampe et du gabarit.
     last_build_s, last_build_e = held_s, held_e
     lead_base: Optional[dict] = None
+    full_types = (TYPE_BUILD, TYPE_LEAD_IN)
+    full_left = sum(1 for _, t in records if t in full_types)     # semaines pleines restantes, courante comprise
+    first_full = True
+    # Dernière semaine pleine (mode `build`) : référence des +10 % ; au départ, le volume tenu.
+    last_full = {"duration_s": held_s, "distance_m": held["distance_m"], "elevation_gain_m": held_e}
+    last_long: Optional[float] = None
     for idx, (rec, typ) in enumerate(records):
         ws = start + timedelta(days=7 * idx)
         ramp_flags: List[str] = []
@@ -1034,7 +1153,22 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
                                       + ("R2/R3" if cut_s and cut_e else "R2" if cut_s else "R3")
                                       + (" ou le plafond d'heures du profil" if cut_s and availability.get("max_weekly_s") else "")
                                       + ".")
+        elif building and typ in full_types + (TYPE_RECOVERY,):
+            rw = template["recovery_week"]
+            climbs = sport == "trail" and held_e > 0
+            if typ == TYPE_RECOVERY:
+                target_s = last_build_s * rw["volume_factor"]
+                target_e = last_build_e * rw.get("elevation_factor", rw["volume_factor"]) if climbs else None
+            elif first_full:
+                target_s, target_e = min(held_s, goals["duration_s"]), held_e if climbs else None
+            else:
+                target_s = _climb(last_build_s, goals["duration_s"], full_left, gconf["r2_volume_increase_max_pct"], ROUND_S)
+                target_e = _climb(last_build_e, goals["elevation_m"], full_left, gconf["r3_elevation_increase_max_pct"],
+                                  ROUND_ELEV_M) if climbs else None
         else:
+            if building and peak_s is None:
+                # Affûtage et après-course : proportions du gabarit, appliquées au pic réellement atteint.
+                peak_s, peak_e = last_build_s, last_build_e if sport == "trail" and last_build_e > 0 else None
             if peak_s is None:
                 # Fin de la mise en route en rampe : le gabarit part du volume ATTEINT (#204).
                 lead_base = {"duration_s": last_build_s, "elevation_m": last_build_e}
@@ -1043,16 +1177,29 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
                 warnings += peak_warnings
             target_s = peak_s * rec["volume_pct"] / 100.0
             target_e = peak_e * rec["elevation_pct"] / 100.0 if peak_e and rec.get("elevation_pct") else None
+        long_target = None
+        if long_run_target_s and typ in full_types:
+            if last_long is None:
+                long_target = min(held_long_run_s, long_run_target_s) if held_long_run_s else None
+            else:
+                long_target = _climb(last_long, long_run_target_s, full_left, LONG_RUN_STEP_MAX_PCT, ROUND_S)
+        elif long_run_target_s and typ == TYPE_RECOVERY and last_long:
+            long_target = last_long * template["recovery_week"]["volume_factor"]
         spec = {"week_start": ws, "record": rec, "type": typ, "target_duration_s": target_s,
                 "target_elevation_m": target_e, "availability": availability, "race_date": race_date,
                 "sport": primary, "location": location, "distance_per_s": distance_per_s, "n_run": n_run,
-                "strength": strength_slot, "objective": objective}
+                "strength": strength_slot, "objective": objective, "long_target_s": long_target}
         rebound_ref = None
-        if reference == "previous_week" and chain_types[-1] in (TYPE_RECOVERY, TYPE_POST_RACE):
+        climbing = building and typ in full_types + (TYPE_RECOVERY,)
+        if climbing:
+            rebound_ref = last_full
+        elif reference == "previous_week" and chain_types[-1] in (TYPE_RECOVERY, TYPE_POST_RACE):
             rebound_ref = next((c for c, t in zip(reversed(chain), reversed(chain_types)) if t not in lighter), None)
         entry, verdict, adjustments = settle_week(spec, chain, entries_for_ctx, context_factory, gconf, race_date,
                                                   rebound_ref)
         chain_types.append(typ)
+        if typ in full_types:
+            full_left -= 1
         if entry is None:
             unresolved.append({"week_start": ws.isoformat(), "week_type": typ, "phase": rec["phase_label"],
                                "guardrails": verdict, "adjustments": adjustments})
@@ -1062,11 +1209,17 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
         flags = ramp_flags + entry.pop("_flags")
         if rebound_ref is not None and any(v["rule_id"] in ("r2_weekly_volume_jump", "r3_weekly_elevation_jump")
                                            for v in verdict["violations"]):
-            flags.append("reprise après une semaine allégée (ou post-course) : R2/R3 avertit face à la semaine précédente "
+            flags.append("montée du bloc (`--progression build`) : R2/R3 avertit face à sa référence "
+                         f"(`{reference}`), mais la semaine reste sous la dernière semaine pleine + seuil." if climbing else
+                         "reprise après une semaine allégée (ou post-course) : R2/R3 avertit face à la semaine précédente "
                          "(référence `previous_week`), mais reste sous la dernière semaine non allégée + seuil.")
         totals = _run_totals(entry)
         chain.append(totals)
-        if ramp and rec.get("lead_in_block") and typ != TYPE_RECOVERY:
+        if typ in full_types:
+            first_full = False
+            last_full = totals
+            last_long = entry.get("long_run_target_s") or last_long
+        if (ramp and rec.get("lead_in_block") and typ != TYPE_RECOVERY) or (building and typ in full_types):
             last_build_s = totals["duration_s"]
             if sport == "trail" and last_build_e > 0:
                 last_build_e = totals["elevation_gain_m"]
@@ -1082,6 +1235,44 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
             "long_run_cap_min": rec["long_run_cap_min"], "intensity_split": rec["intensity"],
             "strength_emphasis": rec["strength"], "flags": flags, "adjustments": adjustments,
             "guardrails": verdict, "entry": entry})
+
+    if building:
+        # Pic = la plus haute semaine émise ; pourcentages recalculés (ceux du gabarit ne décrivent plus la montée).
+        full = [w for w in weeks_out if w["type"] in full_types]
+        peak_s = max((w["target_duration_s"] for w in full), default=held_s)
+        peak_e = max((w["target_elevation_m"] or 0 for w in full), default=0) or None
+        for w in weeks_out:
+            w["volume_pct_of_peak"] = round(100.0 * w["target_duration_s"] / peak_s, 1)
+            w["elevation_pct_of_peak"] = round(100.0 * (w["target_elevation_m"] or 0) / peak_e, 1) if peak_e else None
+        factors = {"volume_factor": round(peak_s / held_s, 3)}
+        if peak_e and held_e:
+            factors["elevation_factor"] = round(peak_e / held_e, 3)
+        alerted = sum(1 for w in full if any(v["rule_id"] in ("r2_weekly_volume_jump", "r3_weekly_elevation_jump")
+                                             for v in w["guardrails"]["violations"]))
+        warnings.append(f"progression `build` : volume ×{factors['volume_factor']:g} sur le bloc, plus exigeant que le mode "
+                        f"par défaut ; {alerted} semaine(s) pleine(s) sur {len(full)} en alerte R2/R3. À réserver à un volume tenu "
+                        "sans douleur, sur décision explicite de l'athlète.")
+        if peak_s + ROUND_S < goals["duration_s"]:
+            warnings.append(f"pic visé {_h(goals['duration_s'])} non atteint ({_h(peak_s)}) dans les seuils de hausse : "
+                            "course plus tardive ou objectif revu.")
+        if peak_s < template["peak_week_indicative"]["duration_h"]["min"] * 3600:
+            warnings.append(f"pic {_h(peak_s)} sous le pic indicatif du gabarit "
+                            f"({template['peak_week_indicative']['duration_h']['min']:g}–"
+                            f"{template['peak_week_indicative']['duration_h']['max']:g} h).")
+    if long_run_target_s:
+        if not held_long_run_s:
+            warnings.append("plus longue sortie récente inconnue : la sortie longue part de la part du gabarit "
+                            "(`--held-long-run-hours` pour la déclarer).")
+        longs = [w for w in weeks_out if w["type"] in full_types and w["long_run_target_s"]]
+        top = max((w["long_run_target_s"] for w in longs), default=0)
+        limit = gconf["r6_long_run_share_max_pct"]
+        over = sum(1 for w in longs if 100.0 * w["long_run_target_s"] / w["target_duration_s"] > limit)
+        if over:
+            warnings.append(f"sortie longue au-delà de {limit:g} % du volume (R6) sur {over} semaine(s) pleine(s) : 25-35 % reste "
+                            "la recommandation courante, dépassement à décider avec l'athlète.")
+        if top + ROUND_S < long_run_target_s:
+            warnings.append(f"sortie longue visée {_h(long_run_target_s)} non atteinte ({_h(top)}) : hausse limitée à "
+                            f"+{LONG_RUN_STEP_MAX_PCT:g} % entre semaines pleines et à {LONG_RUN_SHARE_CEILING_PCT:g} % du volume.")
 
     held_view = _held_view(held)
     start_base = lead_base or {"duration_s": held_s, "elevation_m": held_e}
@@ -1099,6 +1290,12 @@ def build_skeleton(*, template: dict, today: date, race_date: date, held: dict, 
             "lead_in_weeks": lead, "phase_weeks": PT.allocate_phase_weeks(template, n_eff),
             "lead_in": {"mode": lead_in, "weeks": lead, "requested_weeks": lead_in_weeks,
                         "ramp_pct": LEAD_IN_RAMP_PCT if ramp else 0.0},
+            "progression": {"mode": progression,
+                            "goal": {"duration_s": round(goals["duration_s"]), "source": goals["source"],
+                                     "elevation_m": round(goals["elevation_m"]) or None} if goals else None},
+            "long_run_target": {"target_s": round(long_run_target_s),
+                                "held_long_run_s": round(held_long_run_s) if held_long_run_s else None}
+            if long_run_target_s else None,
             "held": held_view,
             "peak": {"duration_s": round(peak_s), "duration_h": round(peak_s / 3600, 2),
                      "elevation_m": round(peak_e) if peak_e else None,
@@ -1145,7 +1342,9 @@ def skeleton_report(*, conn, config: dict, workspace: Path, today: date, templat
                     race_date: Optional[str] = None, held_hours: Optional[float] = None,
                     held_elevation_m: Optional[float] = None, long_run_day: Optional[str] = None,
                     directory: Optional[Path] = None, lead_in: str = "ramp",
-                    lead_in_weeks: Optional[int] = None) -> dict:
+                    lead_in_weeks: Optional[int] = None, progression: str = "held",
+                    max_hours: Optional[float] = None, long_run_target_hours: Optional[float] = None,
+                    held_long_run_hours: Optional[float] = None) -> dict:
     """Squelette complet depuis l'index et le workspace (impur)."""
     import arc_index as I
     templates = PT.load_templates(directory)
@@ -1177,6 +1376,13 @@ def skeleton_report(*, conn, config: dict, workspace: Path, today: date, templat
         except OSError:
             continue
     availability = parse_availability(profile_text, long_run_day)
+    if max_hours is not None:
+        availability["max_weekly_s"] = max_hours * 3600.0        # déclaré : l'emporte sur le profil
+    if held_long_run_hours is not None:
+        held_long_run_s = held_long_run_hours * 3600.0
+    else:
+        # Volume déclaré = l'index n'est pas la référence : sa plus longue sortie non plus.
+        held_long_run_s = longest_run_s(conn, today) if held_hours is None else None
     if held_hours is not None:
         # Déclaré, même à 0 : `no_history` honnête plutôt qu'un repli silencieux sur l'index.
         held = declared_held(held_hours, held_elevation_m)
@@ -1195,7 +1401,9 @@ def skeleton_report(*, conn, config: dict, workspace: Path, today: date, templat
     result = build_skeleton(template=template, today=today, race_date=race_d, held=held, availability=availability,
                             gconf=gconf, context_factory=factory, location=location, objective=objective,
                             templates=templates, lead_in=lead_in, lead_in_weeks=lead_in_weeks,
-                            race_time=expected_race_time(conn, race_d, objective))
+                            race_time=expected_race_time(conn, race_d, objective), progression=progression,
+                            long_run_target_s=long_run_target_hours * 3600.0 if long_run_target_hours is not None else None,
+                            held_long_run_s=held_long_run_s)
     if location == "à définir":
         result.setdefault("warnings", []).append(
             "aucun lieu d'entraînement (objectif actif, profil) : `location` = « à définir » ; à renseigner avant "

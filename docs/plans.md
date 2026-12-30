@@ -182,6 +182,8 @@ python3 scripts/arc_index.py plan-skeleton --format ultra_80_100 --race-date 202
 python3 scripts/arc_index.py plan-skeleton --held-hours 5 --held-elevation-m 1200   # volume déclaré
 python3 scripts/arc_index.py plan-skeleton --lead-in-weeks 2           # 2 semaines de mise en route prises au gabarit
 python3 scripts/arc_index.py plan-skeleton --lead-in flat              # mise en route au volume tenu (comportement #190)
+python3 scripts/arc_index.py plan-skeleton --progression build --max-hours 7.5      # le bloc fait monter le volume
+python3 scripts/arc_index.py plan-skeleton --progression build --long-run-target-hours 4   # sortie longue visée au pic
 python3 scripts/arc_index.py plan-skeleton --write                     # écrit planning/Semaine_<lundi>.md
 ```
 
@@ -285,6 +287,61 @@ Construire cette base est le rôle de la mise en route (#204).
 
 Le taux de +4 % est une approximation du projet (`LEAD_IN_RAMP_PCT`) ; les
 garde-fous restent la référence.
+
+### Deux progressions : `held` et `build`
+
+Par défaut (`--progression held`), le bloc part du principe que l'athlète tient
+déjà presque son volume de pic : le pic ne dépasse le volume tenu que de 9 à
+21 % selon le gabarit. C'est voulu : aucune semaine ne dépasse +10 % face à la
+moyenne des 4 semaines précédentes. Pour un athlète dont le volume est stable
+mais loin de ce que la course demande, `--progression build` laisse **le bloc
+construire le volume** :
+
+| | `held` (défaut) | `build` |
+|---|---|---|
+| Semaine 1 | volume tenu | volume tenu |
+| Hausse | forme du gabarit | pas régulier, au plus le seuil R2 (durée) et R3 (D+), +10 % par défaut, face à la **dernière semaine pleine** |
+| Pic | volume tenu × `peak_from_current` | pic visé, s'il est atteignable dans ces seuils |
+| Semaines allégées, affûtage, qualité | gabarit | gabarit |
+| Alertes R2/R3 (`mean4`) | aucune par construction | fréquentes, affichées sans réduire la semaine |
+
+- **Le pic visé** est la cible hebdomadaire de la course (celle de
+  `race_demand`) si la distance de l'objectif et l'allure tenue sont connues,
+  sinon le milieu de la fourchette indicative du gabarit. Il ne dépasse jamais
+  le haut de cette fourchette, ni les heures disponibles (`--max-hours`, sinon
+  le profil). Le pas est le plus petit qui atteint ce pic : pas de +10 %
+  systématique.
+- **Exemple** : 4 h 10 et 1 400 m tenus, 16 semaines de `marathon_trail`. En
+  `held`, le pic vaut 4 h 44. En `build` avec `--max-hours 7.5`, il vaut
+  7 h 30 et 2 510 m, à environ +6 % par semaine pleine.
+- **Les garde-fous restent les mêmes.** R2/R3 comparent toujours à la référence
+  configurée et avertissent. Réglées sur `block`, elles réduisent la semaine
+  comme ailleurs.
+- **Plus exigeant.** Ce mode convient à un volume tenu sans douleur depuis
+  plusieurs semaines, pas à une reprise après blessure, maladie ou coupure. Un
+  avertissement signale un volume tenu irrégulier. C'est une décision de
+  l'athlète, jamais un choix par défaut du coach.
+- `--lead-in flat` est refusé avec `build` : les semaines de mise en route font
+  partie de la montée.
+
+### Viser une durée de sortie longue
+
+Sans option, la sortie longue vaut 28 à 32 % du volume de la semaine, avec un
+plafond en minutes. **25 à 35 % du volume reste la recommandation courante.** À
+volume amateur et pour une course longue, cela peut rester loin de la durée de
+course. `--long-run-target-hours H` vise alors une durée au pic, dans les deux
+progressions :
+
+- départ : la plus longue sortie des 30 derniers jours, ou
+  `--held-long-run-hours` (à donner avec `--held-hours`), sinon la part du
+  gabarit ;
+- hausse d'au plus +10 % d'une semaine pleine à la suivante. C'est le seuil de
+  R8, appliqué ici à la **durée** : R8 compare des distances, et repassera sur
+  les séances une fois leur distance renseignée ;
+- jamais plus de 60 % du volume de la semaine (approximation du projet). Une
+  cible non atteinte est signalée ;
+- au-delà du seuil de R6, l'alerte R6 s'affiche semaine par semaine, avec un
+  résumé pour le bloc. L'affûtage garde la règle du gabarit.
 
 ### Le contrôle face aux exigences de la course (`race_demand`)
 

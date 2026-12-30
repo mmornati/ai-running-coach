@@ -262,7 +262,8 @@ base — voir `arc_plan_templates.py`. JSON par défaut (comme les autres sous-c
 un tableau lisible. Un point de départ, jamais un plan : le squelette daté est `plan-skeleton`.
 
 `plan-skeleton [--format ID] [--race-date AAAA-MM-JJ] [--held-hours H] [--held-elevation-m M] [--long-run-day J]
-[--lead-in ramp|flat] [--lead-in-weeks K] [--text] [--write]` (#190, épopée #173) génère le squelette du bloc, semaine par semaine, de la semaine en cours à
+[--lead-in ramp|flat] [--lead-in-weeks K] [--progression held|build] [--max-hours H] [--long-run-target-hours H]
+[--held-long-run-hours H] [--text] [--write]` (#190, épopée #173) génère le squelette du bloc, semaine par semaine, de la semaine en cours à
 la semaine de course (+ récupération post-course) : gabarit (`--format`, sinon choisi d'après la distance de
 l'objectif actif), volume/D+ TENUS sur les 4 dernières semaines (pic = tenu × `peak_from_current`, jamais inventé ;
 `--held-hours` pour un volume déclaré), disponibilité du profil, et créneaux de séance `placeholder` à habiller par
@@ -273,7 +274,8 @@ jour J est projetée par `load-forecast`. Par défaut un DRY RUN (JSON, ou `--te
 `target_past`, `needs_review`. #204 : la mise en route (semaines au-delà du maximum du gabarit, ou
 `--lead-in-weeks K`) fait monter le volume (≤ +4 %/semaine, plafonnée par R2/R3 ; `--lead-in flat` pour
 l'ancien comportement) et `race_demand` compare pic, D+ et sortie longue aux cibles du score Trail Shape
-(avertissement sous 75 %).
+(avertissement sous 75 %). #372 : `--progression build` fait monter le volume PENDANT le bloc (au plus le seuil
+R2/R3 face à la dernière semaine pleine) et `--long-run-target-hours` vise une sortie longue au pic (R6 avertit).
 
 Options communes : `--workspace DIR` (sinon $ARC_WORKSPACE, le pointeur
 ~/.config/ai-running-coach/workspace, puis le moteur), `--db FICHIER` (défaut
@@ -5842,6 +5844,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lead-in-weeks", type=int, metavar="K", dest="lead_in_weeks",
                         help="commande « plan-skeleton » (#204) : au moins K semaines de mise en route, prises sur le "
                              "gabarit sans jamais descendre sous son minimum")
+    parser.add_argument("--progression", choices=("held", "build"), default="held",
+                        help="commande « plan-skeleton » (#372) : bloc au volume tenu (held, défaut) ou bloc qui construit "
+                             "le volume (build : au plus le seuil R2/R3 face à la dernière semaine pleine, R2/R3 avertissent)")
+    parser.add_argument("--max-hours", type=float, metavar="H", dest="max_hours",
+                        help="commande « plan-skeleton » (#372) : plafond d'heures de course par semaine (remplace le profil)")
+    parser.add_argument("--long-run-target-hours", type=float, metavar="H", dest="long_run_target_hours",
+                        help="commande « plan-skeleton » (#372) : sortie longue visée au pic, au plus +10 %% entre semaines "
+                             "pleines ; peut dépasser la part recommandée (R6 avertit)")
+    parser.add_argument("--held-long-run-hours", type=float, metavar="H", dest="held_long_run_hours",
+                        help="commande « plan-skeleton » (#372) : plus longue sortie récente DÉCLARÉE (défaut : 30 derniers "
+                             "jours de l'index)")
     parser.add_argument("--write", action="store_true",
                         help="commande « plan-skeleton » : écrit les semaines dans planning/ (jamais d'écrasement) ; "
                              "sans cette option, un dry run")
@@ -5931,6 +5944,10 @@ def plan_skeleton_cli(args, conn, workspace: Path) -> int:
     for flag, value in (("--held-hours", args.held_hours), ("--held-elevation-m", args.held_elevation_m)):
         if value is not None and value < 0:
             raise ConfigError(f"{flag} : une valeur >= 0 attendue, « {value} » reçue.")
+    for flag, value in (("--max-hours", args.max_hours), ("--long-run-target-hours", args.long_run_target_hours),
+                        ("--held-long-run-hours", args.held_long_run_hours)):
+        if value is not None and not 0 < value <= 168:
+            raise ConfigError(f"{flag} : un nombre d'heures entre 0 (exclu) et 168 attendu, « {value} » reçu.")
     if args.race_date:
         try:
             date.fromisoformat(args.race_date)
@@ -5941,7 +5958,9 @@ def plan_skeleton_cli(args, conn, workspace: Path) -> int:
         report = PS.skeleton_report(
             conn=conn, config=config, workspace=workspace, today=today_date, template_id=args.plan_format,
             race_date=args.race_date, held_hours=args.held_hours, held_elevation_m=args.held_elevation_m,
-            long_run_day=args.long_run_day, lead_in=args.lead_in, lead_in_weeks=args.lead_in_weeks)
+            long_run_day=args.long_run_day, lead_in=args.lead_in, lead_in_weeks=args.lead_in_weeks,
+            progression=args.progression, max_hours=args.max_hours, long_run_target_hours=args.long_run_target_hours,
+            held_long_run_hours=args.held_long_run_hours)
         PS.attach_forecast(conn, today_date, report)
     except (PS.SkeletonError, PT.PlanTemplateError) as exc:
         raise ConfigError(str(exc))
