@@ -177,6 +177,11 @@ detect_subscription
 # Crush : clé et modèle d'OpenRouter par défaut ; le modèle s'écrit avec ou sans « openrouter/ », comme pour claude.
 if [[ "$RUNNER" == "crush" && -z "$SYNC_BASE_URL" ]]; then
     API_KEY_ENV="${API_KEY_ENV:-OPENROUTER_API_KEY}"
+    # Réglage resté d'un autre exécuteur : cette clé partirait chez OpenRouter.
+    case "$API_KEY_ENV" in
+        ANTHROPIC_API_KEY|OPENAI_API_KEY)
+            die "[sync].api_key_env = $API_KEY_ENV, mais Crush passe par OpenRouter : cette clé n'y sera pas envoyée. Lancez : python3 scripts/arc_llm.py sync openrouter --runner crush" ;;
+    esac
     SYNC_MODEL="openrouter/${SYNC_MODEL#openrouter/}"
     [[ "$SYNC_MODEL" != "openrouter/" ]] || SYNC_MODEL="openrouter/deepseek/deepseek-v4.1-flash"
 fi

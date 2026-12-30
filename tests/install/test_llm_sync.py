@@ -147,11 +147,11 @@ class SyncSwitchCase(unittest.TestCase):
 
     # -- daily-sync.sh : Crush
 
-    def crush_run(self, *steps):
+    def crush_run(self, *steps, sync=""):
         """Un run complet : faux `crush` (vrai hook de permissions), coût en dollars converti à 0,5."""
         self.add_key("OPENROUTER_API_KEY")
         fake = REPO / "tests/data/fixtures/chat/fake_crush.py"
-        self.user.write_text('[sync]\nrunner = "crush"\nmodel = "deepseek/x"\ngit_autocommit = false\n'
+        self.user.write_text('[sync]\nrunner = "crush"\nmodel = "deepseek/x"\ngit_autocommit = false\n' + sync +
                              'daily_budget_eur = 0.5\n[notifications]\nprovider = "none"\n'
                              '[chat]\nusd_eur_rate = 0.5\ncrush_bin = "%s"\n' % fake)
         (self.tmp / "scenario.json").write_text(json.dumps({"*": list(steps)}))
@@ -178,6 +178,14 @@ class SyncSwitchCase(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("Budget quotidien atteint", r.stdout + r.stderr)
         self.assertAlmostEqual(self.spent(), 0.6, places=3)
+
+    def test_crush_never_sends_another_provider_key_to_openrouter(self):
+        for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+            self.add_key(name)
+            r = self.crush_run({"text": "jamais"}, sync='api_key_env = "%s"\n' % name)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("sync openrouter --runner crush", r.stdout + r.stderr)
+            self.assertEqual(list(self.tmp.glob("*.jsonl")), [])   # Crush jamais lancé
 
     def test_crush_provider_error_is_a_failed_run(self):
         r = self.crush_run({"error": "HTTP 401 invalid api key"})
