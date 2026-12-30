@@ -31,6 +31,8 @@ class ChatContainerTests(unittest.TestCase):
         backend = (REPO / "scripts/arc_chat_opencode.py").read_text(encoding="utf-8")
         tested = re.search(r'^OPENCODE_TESTED_VERSION = "([^"]+)"', backend, re.M).group(1)
         self.assertEqual(_arg("OPENCODE_VERSION"), tested)
+        for arch in ("X64", "ARM64"):
+            self.assertRegex(_arg(f"OPENCODE_SHA256_{arch}"), r"^[0-9a-f]{64}$")
 
     def test_crush_aligne_sur_la_version_testee(self):
         backend = (REPO / "scripts/arc_chat_crush.py").read_text(encoding="utf-8")
@@ -38,7 +40,7 @@ class ChatContainerTests(unittest.TestCase):
         self.assertEqual(_arg("CRUSH_VERSION"), tested)
         for arch in ("X86_64", "ARM64"):
             self.assertRegex(_arg(f"CRUSH_SHA256_{arch}"), r"^[0-9a-f]{64}$")
-        self.assertIn("sha256sum -c -", DOCKERFILE)
+        self.assertEqual(DOCKERFILE.count("sha256sum -c -"), 2, "Crush et OpenCode vérifiés")
 
     def test_deux_variantes_un_seul_outil_chacune(self):
         """Chaque variante n'embarque que son outil ; sans --target, on obtient opencode."""

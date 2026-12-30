@@ -48,14 +48,18 @@ RUN case "$(uname -m)" in \
 
 FROM outils AS binaire-opencode
 ARG OPENCODE_VERSION=1.18.35
+# Empreintes des archives (champ « digest » de la release GitHub), à changer avec la version.
+ARG OPENCODE_SHA256_X64=c8f888b451f5494a18f858fffb0e0b68f4e4baa9c241761c5f206884f0fa640d
+ARG OPENCODE_SHA256_ARM64=f7f2ba59ee8aa94d388f9696575a32d20e71c2ee48def9f80fc693a60fec6c72
 RUN case "$(uname -m)" in \
-        x86_64) arch=x64 ;; \
-        aarch64) arch=arm64 ;; \
+        x86_64) arch=x64; sum="$OPENCODE_SHA256_X64" ;; \
+        aarch64) arch=arm64; sum="$OPENCODE_SHA256_ARM64" ;; \
         *) echo "architecture non prise en charge : $(uname -m)" >&2; exit 1 ;; \
     esac; \
+    curl -fsSL -o /tmp/opencode.tar.gz "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-${arch}.tar.gz"; \
+    echo "$sum  /tmp/opencode.tar.gz" | sha256sum -c -; \
     mkdir -p /opt/bin; \
-    curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-${arch}.tar.gz" \
-        | tar -xz -C /opt/bin --no-same-owner opencode; \
+    tar -xzf /tmp/opencode.tar.gz -C /opt/bin --no-same-owner opencode; \
     /opt/bin/opencode --version
 
 # --- Socle commun aux deux variantes ----------------------------------------------------
