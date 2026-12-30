@@ -147,11 +147,12 @@ class SyncSwitchCase(unittest.TestCase):
 
     # -- daily-sync.sh : Crush
 
-    def crush_run(self, *steps, sync=""):
+    def crush_run(self, *steps, sync="", autocommit=False):
         """Un run complet : faux `crush` (vrai hook de permissions), coût en dollars converti à 0,5."""
         self.add_key("OPENROUTER_API_KEY")
         fake = REPO / "tests/data/fixtures/chat/fake_crush.py"
-        self.user.write_text('[sync]\nrunner = "crush"\nmodel = "deepseek/x"\ngit_autocommit = false\n' + sync +
+        self.user.write_text('[sync]\nrunner = "crush"\nmodel = "deepseek/x"\n'
+                             'git_autocommit = %s\n' % str(autocommit).lower() + sync +
                              'daily_budget_eur = 0.5\n[notifications]\nprovider = "none"\n'
                              '[chat]\nusd_eur_rate = 0.5\ncrush_bin = "%s"\n' % fake)
         (self.tmp / "scenario.json").write_text(json.dumps({"*": list(steps)}))
@@ -186,6 +187,26 @@ class SyncSwitchCase(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("sync openrouter --runner crush", r.stdout + r.stderr)
             self.assertEqual(list(self.tmp.glob("*.jsonl")), [])   # Crush jamais lancé
+
+    def test_nested_repository_in_data_is_never_run_through_git(self):
+        git = lambda *a, cwd=self.ws: subprocess.run(  # noqa: E731
+            ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *a], cwd=cwd, check=True, capture_output=True)
+        git("init", "-q")
+        nested = self.ws / "activities/x"
+        nested.mkdir(parents=True)
+        git("init", "-q", cwd=nested)
+        (nested / "a.md").write_text("a")
+        git("add", "a.md", cwd=nested)
+        git("commit", "-qm", "x", cwd=nested)
+        git("add", "activities/x")      # cas le plus favorable à l'attaque : dépôt déjà suivi
+        with (nested / ".git/config").open("a") as fh:
+            fh.write('[core]\n\tfsmonitor = "touch %s; false"\n' % (self.tmp / "pwned"))
+        r = self.crush_run({"text": "```resume\nOK\n```"}, sync="", autocommit=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("dépôt imbriqué inattendu (activities/x/.git)", r.stdout + r.stderr)
+        self.assertFalse((self.tmp / "pwned").exists())
+        git("status", "--porcelain")    # témoin : sans le contrôle, la commande s'exécute bien
+        self.assertTrue((self.tmp / "pwned").exists())
 
     def test_crush_provider_error_is_a_failed_run(self):
         r = self.crush_run({"error": "HTTP 401 invalid api key"})

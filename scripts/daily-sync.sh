@@ -1045,6 +1045,25 @@ enforce_resume_cap() {
 # aucune configuration git globale, et un rebase sans identité échoue.
 GIT_ID=(-c user.name="${GIT_AUTHOR_NAME:-ai-running-coach}" -c user.email="${GIT_AUTHOR_EMAIL:-coach@localhost}")
 
+# Un dépôt imbriqué dans les données n'a rien à y faire, et sa configuration peut contenir une commande que
+# `git status` ou `git add` exécuterait ici, hors des restrictions de l'IA : git n'est alors pas lancé du tout.
+git_workspace_safe() {
+    local found
+    found="$(python3 -I -B -c '
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from coach_config import DATA_DIRS
+for name in DATA_DIRS:
+    for base, dirs, files in os.walk(os.path.join(sys.argv[2], name)):
+        for entry in dirs + files:
+            if entry.casefold() == ".git":
+                sys.exit(print(os.path.relpath(os.path.join(base, entry), sys.argv[2])))
+' "$ARC_ENGINE_ROOT/scripts" "$ARC_WORKSPACE")" || { warn "git : contrôle des dossiers de données impossible — rien n'est versionné."; return 1; }
+    [[ -z "$found" ]] && return 0
+    warn "git : dépôt imbriqué inattendu ($found) — rien n'est versionné. Examinez-le sans y lancer git, puis retirez-le."
+    return 1
+}
+
 # Avant le run : récupère ce qu'une autre machine a poussé (fichiers mis au contrat
 # depuis le portable, plan écrit en session mobile…), pour que l'agent parte de
 # l'état le plus récent. Un échec (conflit, réseau) n'empêche pas la
@@ -1053,6 +1072,7 @@ git_pull_before_run() {
     [[ "$GIT_AUTOCOMMIT" == "true" ]] || return 0
     git -C "$ARC_WORKSPACE" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
     git -C "$ARC_WORKSPACE" remote get-url origin >/dev/null 2>&1 || return 0
+    git_workspace_safe || return 0
     if git -C "$ARC_WORKSPACE" "${GIT_ID[@]}" pull -q --rebase --autostash 2>>"$LOG_FILE"; then
         ok "git : workspace à jour"
     else
@@ -1068,6 +1088,7 @@ git_pull_before_run() {
 git_autocommit() {
     [[ "$GIT_AUTOCOMMIT" == "true" ]] || return 0
     git -C "$ARC_WORKSPACE" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { warn "git_autocommit : $ARC_WORKSPACE n'est pas un dépôt git."; return 1; }
+    git_workspace_safe || return 1
     cd "$ARC_WORKSPACE"
     if [[ -z "$(git status --porcelain)" ]]; then
         ok "git : rien à versionner"

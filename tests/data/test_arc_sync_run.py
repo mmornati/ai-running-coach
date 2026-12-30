@@ -66,6 +66,15 @@ class SyncRunTests(CrushTestCase):
                           ("fs.write", {"path": "medical/2026-12-30_health.md"})):
             self.assertEqual(decide(tool, inp), "allow", (tool, inp))
 
+    def test_aucun_depot_git_imbrique(self):
+        """`git status` exécuterait la configuration d'un dépôt écrit dans les données. Vaut aussi pour le chat."""
+        for decide in (R.sync_policy(self.ws)[1], R.Policy.load(REPO, self.ws).decide):
+            for path in ("activities/x/.git/config", "planning/.GIT/HEAD", "planning/x/.git", "planning/.g\u200cit/config",
+                         "planning/.gitmodules", "planning/x/.gitattributes"):
+                self.assertEqual(decide("fs.write", {"path": path, "content": "x"}), "deny", path)
+            self.assertEqual(decide("fs.write", {"path": "planning/x/git.md", "content": "x"}), "allow")
+        self.assertFalse(R.Policy.load(REPO, self.ws)._shell_value("planning/x/.git/config", "write"))
+
     def test_une_seule_source_de_sante(self):
         (self.ws / "config").mkdir()
         (self.ws / "config/workspace.user.toml").write_text(
