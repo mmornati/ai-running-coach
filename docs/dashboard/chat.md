@@ -218,7 +218,7 @@ Crush, lui, reste ouvert entre les conversations. `garmin-mcp` s'y ajoute dans l
     directement, sans la politique de permissions du chat : la comparaison n'est qu'indicative.
 
 Pour l'activer, installez Crush **1.2.1** (`brew install charmbracelet/tap/crush`, ou l'archive de la
-[page des versions](https://github.com/charmbracelet/crush/releases) ; l'image du conteneur l'embarque), puis dans
+[page des versions](https://github.com/charmbracelet/crush/releases)), puis dans
 `config/workspace.user.toml` :
 
 ```toml
@@ -226,8 +226,9 @@ Pour l'activer, installez Crush **1.2.1** (`brew install charmbracelet/tap/crush
 backend = "crush"          # revenir en arrière : "opencode"
 ```
 
-Le modèle, la clé et les budgets ne changent pas. Redémarrez le chat : `scripts/coach-chat.sh restart`, ou
-`docker restart` du conteneur.
+Le modèle, la clé et les budgets ne changent pas. Redémarrez le chat : `scripts/coach-chat.sh restart`. En
+conteneur, rien à installer : mettez `ARC_CHAT_BACKEND=crush` dans `deploy/dashboard/.env`, puis
+`scripts/update-docker.sh` construit la bonne variante de l'image.
 
 **Ce qui ne change pas** : la politique de permissions, les cartes d'approbation, l'arrêt d'un tour, les plafonds de
 dépense, et les préférences de confidentialité OpenRouter (`zdr`, `data_collection`) du modèle dans le
@@ -411,7 +412,8 @@ Si le tableau de bord tourne déjà en conteneur derrière Traefik
 ([Derrière un reverse proxy](docker.md)), le chat peut l'y rejoindre : même projet compose,
 même réseau Traefik, routes déclarées par **labels** — plus de service systemd sur l'hôte ni
 de fichier de configuration dynamique. Backends `opencode` et `crush` uniquement (OpenRouter ou API
-compatible OpenAI) ; l'image embarque OpenCode, Crush et garmin-mcp.
+compatible OpenAI). L'image existe en deux variantes, chacune avec garmin-mcp : `ARC_CHAT_BACKEND` choisit la
+bonne, et doit valoir la même chose que `[chat].backend`.
 
 Dans `deploy/dashboard/.env`, en plus des variables du tableau de bord :
 
@@ -420,7 +422,15 @@ COMPOSE_FILE=compose.yaml:compose.authentik.yaml:compose.chat.yaml
 ARC_ENGINE_HOST=/home/vous/ai-running-coach          # ce dépôt
 ARC_HOME=/home/vous                                  # votre dossier personnel
 ARC_LLM_ENV_FILE=/home/vous/.config/ai-running-coach/llm.env
+ARC_CHAT_BACKEND=opencode                            # ou crush, comme [chat].backend
+ARC_CHAT_MEMORY=2g                                   # 512m suffit à crush pour un athlète
 ```
+
+Le conteneur ne dépasse jamais `ARC_CHAT_MEMORY` (2 Go par défaut, sans swap) : en cas d'excès, c'est lui qui
+s'arrête, pas la machine qui se fige. En mode famille, relevez cette limite : chaque membre actif a son serveur.
+
+Vous aviez déjà le chat en conteneur ? Le volume `chat-opencode` ne sert plus : les conversations sont dans le
+workspace (`.arc/chat/`). Vous pouvez le supprimer avec `docker volume rm`.
 
 Le dépôt, le workspace, `~/.garminconnect` et `~/.config/ai-running-coach` sont montés **aux
 mêmes chemins que sur l'hôte** : le workspace pointe vers le moteur par liens symboliques

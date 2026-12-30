@@ -241,10 +241,17 @@ jobs:
         if: failure()
         run: docker logs arc-dashboard || true
 
-      # Le serveur construit lui-même l'image du chat (deploy/chat) : elle doit
-      # rester constructible avec ses arguments par défaut.
-      - name: Construire l'image du chat
-        run: docker build -t arc-chat:ci deploy/chat
+      # Le serveur construit lui-même l'image du chat (deploy/chat) : ses deux variantes
+      # doivent se construire et tenir un tour complet, avec un HOME choisi au lancement.
+      - name: Image du chat, variante crush
+        run: |
+          docker build --target crush -t arc-chat:crush deploy/chat
+          tests/docker/chat_smoke.sh arc-chat:crush crush
+
+      - name: Image du chat, variante opencode (celle par défaut)
+        run: |
+          docker build -t arc-chat:opencode deploy/chat
+          tests/docker/chat_smoke.sh arc-chat:opencode opencode
 
   docs:
     name: Documentation
