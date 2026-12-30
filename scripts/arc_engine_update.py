@@ -51,6 +51,18 @@ def acquire_lock(workspace: Path, *, exclusive: bool) -> int:
     return fd
 
 
+def acquire_sync_lock(workspace: Path) -> int:
+    """Une seule synchronisation par workspace. Le PID de `.sync.lock` ne suffit pas entre un conteneur et son
+    hôte (numérotations distinctes, réutilisées à chaque démarrage) : le verrou du noyau, si."""
+    fd = os.open(workspace / "logs/.sync.run.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def legacy_sync_running(workspace: Path) -> bool:
     """Les versions antérieures ne prennent que le verrou PID .sync.lock."""
     try:
@@ -135,8 +147,15 @@ def main() -> int:
         except BlockingIOError:
             print("Mise à jour du moteur en cours — synchronisation reportée.")
             return 0
-        # exec conserve le PID ; le noyau libère le verrou même après un crash.
+        try:
+            run_fd = acquire_sync_lock(options.workspace)
+        except BlockingIOError:
+            print("Une synchronisation est déjà en cours — abandon.")
+            return 0
+        # exec conserve le PID ; le noyau libère les verrous même après un crash.
         os.set_inheritable(fd, True)
+        os.set_inheritable(run_fd, True)
+        os.environ["ARC_SYNC_LOCK_FD"] = str(run_fd)
         os.environ["ARC_ENGINE_LOCKED"] = "1"
         os.execvp(args[0], args)
     if not options.archive or not options.engine:

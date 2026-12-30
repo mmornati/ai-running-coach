@@ -286,7 +286,9 @@ class CrushBackend(ChatBackend):
 
     @property
     def _state_dir(self) -> Path:
-        return self.workspace / ".arc" / "chat" / "crush"
+        # La sync a son propre dossier : Crush verrouille ses données, et le chat peut être ouvert.
+        area = "sync" if self.config.get("headless") else "chat"
+        return self.workspace / ".arc" / area / "crush"
 
     def _model(self) -> str:
         return str(self.config.get("model") or DEFAULT_MODEL)
@@ -462,7 +464,8 @@ class CrushBackend(ChatBackend):
         deadline = time.monotonic() + HEALTH_TIMEOUT_S
         while True:
             if self._proc.poll() is not None:
-                raise BackendError("Le serveur Crush s'est arrêté au démarrage (voir .arc/chat/crush/server.log).")
+                raise BackendError("Le serveur Crush s'est arrêté au démarrage (voir "
+                                   f"{self._state_dir.relative_to(self.workspace)}/server.log).")
             try:
                 self._request("GET", "/v1/health", timeout=3)
                 break

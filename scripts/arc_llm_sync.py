@@ -11,6 +11,7 @@ relit `[sync]` à chaque exécution : le passage suivant utilise déjà le nouve
   arc_llm.py sync openrouter [--model M]  runner opencode + clé OPENROUTER_API_KEY
   arc_llm.py sync openrouter --runner claude --model M   Claude Code comme exécuteur, modèle chez OpenRouter
                                           (bien moins de mémoire qu'OpenCode)
+  arc_llm.py sync openrouter --runner crush [--model M]   Crush, comme le chat en conteneur
   arc_llm.py sync openrouter-free         idem, modèle gratuit « :free » (quota limité)
   arc_llm.py sync openai --model M [--base-url URL]   runner opencode + clé OPENAI_API_KEY
   arc_llm.py sync claude-subscription     retour à l'abonnement Claude (Claude Code connecté, sans clé)
@@ -82,6 +83,8 @@ def choice_of(sync: Dict[str, Any]) -> str:
         return "anthropic" + model_opt
     if runner == "claude" and key == "OPENROUTER_API_KEY" and model:
         return "openrouter --runner claude" + model_opt
+    if runner == "crush" and key == "OPENROUTER_API_KEY":
+        return "openrouter --runner crush" + model_opt
     if runner == "opencode" and key == "OPENROUTER_API_KEY":
         return ("openrouter-free" if arc_llm.is_openrouter_free_model(model) else "openrouter") + model_opt
     if runner == "opencode" and key == "OPENAI_API_KEY" and model:
@@ -111,7 +114,7 @@ def target(choice: str, model: str, base_url: str, runner: str = "opencode") -> 
             model = "openrouter/" + model
         if choice == "openrouter-free" and not arc_llm.is_openrouter_free_model(model):
             return None, "openrouter-free n'accepte qu'un modèle gratuit (identifiant finissant par « :free »)."
-        return {"runner": "opencode", "model": model, "base_url": "", "api_key_env": "OPENROUTER_API_KEY",
+        return {"runner": runner, "model": model, "base_url": "", "api_key_env": "OPENROUTER_API_KEY",
                 "opencode_data_dir": ""}, ""
     if choice == "openai":
         if not model:
@@ -182,12 +185,13 @@ def run(args: argparse.Namespace) -> int:
         if key_var == "ANTHROPIC_API_KEY" and os.environ.get("ANTHROPIC_API_KEY"):
             warnings.append("ANTHROPIC_API_KEY est exportée dans ce shell : retirez-la de votre profil, elle casse "
                             "Remote Control (docs/mobile.md). La sync la lit dans llm.env.")
-    binary = "claude" if wanted["runner"] == "claude" else "opencode"
+    binary = wanted["runner"]
     # Mêmes dossiers que le PATH de daily-sync.sh (cron/launchd démarrent avec un PATH minimal).
     extra = [os.path.expanduser(d) for d in ("~/.local/bin", "~/.opencode/bin", "~/.claude/bin")]
     search = os.pathsep.join(extra + ["/opt/homebrew/bin", "/usr/local/bin", os.environ.get("PATH", "")])
     if not shutil.which(binary, path=search):
-        warnings.append("%s introuvable dans le PATH : la sync en a besoin (voir docs/mobile.md)." % binary)
+        warnings.append("%s introuvable dans le PATH : la sync en a besoin (voir docs/mobile.md)%s." % (
+            binary, ", sauf si le conteneur du chat la fait (ARC_SYNC_SCHEDULER=1)" if binary == "crush" else ""))
 
     changes = plan_changes(current, wanted)
     old_desc = describe(current)
@@ -235,8 +239,8 @@ def add_parser(sub: Any) -> None:
     sy = sub.add_parser("sync", help="changer l'IA de la synchronisation seule (sans toucher au chat)")
     sy.add_argument("provider", nargs="?", choices=CHOICES, help="cible ; sans argument : état actuel")
     sy.add_argument("--model", help="modèle (anthropic : claude-… ; openrouter : ID OpenRouter ; openai : obligatoire)")
-    sy.add_argument("--runner", choices=("opencode", "claude"),
-                    help="avec openrouter : exécuteur (défaut : opencode ; claude = Claude Code, plus léger)")
+    sy.add_argument("--runner", choices=("opencode", "claude", "crush"),
+                    help="avec openrouter : exécuteur (défaut : opencode ; claude = Claude Code, crush = Crush, plus légers)")
     sy.add_argument("--base-url", help="avec openai : API compatible OpenAI autre que api.openai.com")
     sy.add_argument("--dry-run", action="store_true", help="montre les changements sans rien écrire")
     sy.add_argument("--json", action="store_true", help="un objet JSON (jamais de valeur de clé)")

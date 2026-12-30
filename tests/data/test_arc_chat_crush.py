@@ -237,7 +237,7 @@ class TurnTests(CrushTestCase):
     def test_serveur_mort_puis_relance(self):
         backend = self.backend()
         # Selon l'instant de l'arrêt, c'est la requête en cours ou le flux d'évènements qui le voit d'abord.
-        with self.assertRaisesRegex(BackendError, "arrêté pendant le tour|Crush est injoignable"):
+        with self.assertRaisesRegex(BackendError, "arrêté pendant le tour|injoignable"):
             self.turn(backend, [{"die": True}])
         self.turn(backend, [{"text": "revenu"}])       # session inconnue du nouveau serveur : recréée
         self.assertEqual(self.of("done"), [{"reason": "end_turn"}])

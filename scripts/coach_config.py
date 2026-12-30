@@ -29,6 +29,7 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -461,6 +462,32 @@ def cmd_set_claude_hook(args) -> int:
 # génère (tous modes confondus) sont remplacées à chaque appel.
 
 DATA_DIRS = ("activities", "medical", "nutrition", "planning", "rapports", "gear")
+
+
+def git_name(name: str) -> str:
+    """Nom tel qu'un système de fichiers peut le confondre avec `.git` : casse, caractères invisibles (HFS+),
+    points et espaces finaux ignorés."""
+    return "".join(c for c in name if unicodedata.category(c) != "Cf").casefold().rstrip(". ")
+
+
+def nested_git(workspace: Path) -> str:
+    """Premier dépôt git trouvé dans les dossiers de données (chemin relatif), ou "". Lève OSError si un dossier
+    est illisible : l'appelant ne doit alors pas lancer git."""
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    for top in DATA_DIRS:
+        root = os.path.join(workspace, top)
+        if not os.path.lexists(root):
+            continue
+        for base, dirs, files in os.walk(root, onerror=fail):
+            found = next((n for n in dirs + files if git_name(n) == ".git"), "")
+            # La question que pose git lui-même, quelles que soient les règles de noms du disque.
+            if not found and os.path.lexists(os.path.join(base, ".git")):
+                found = ".git"
+            if found:
+                return os.path.relpath(os.path.join(base, found), workspace)
+    return ""
 
 # (préfixes d'outils par serveur) — les noms suivent scripts/arc_sync_tools.py.
 _GARMIN_WRITE = ("schedule_", "upload_", "create_", "add_", "set_", "log_", "update_", "upsert_", "bulk_", "request_reload")

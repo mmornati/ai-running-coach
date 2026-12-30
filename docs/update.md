@@ -74,6 +74,7 @@ pour eux. Relancer `install.sh` reste nécessaire pour tout ce qui est **génér
 | `.mcp.json` | La liste blanche d'outils Garmin (`GARMIN_ENABLED_TOOLS`) évolue avec les skills ; l'ancienne reste figée dans le fichier. |
 | Bloc `.gitignore` du workspace | De nouveaux fichiers générés peuvent y être ajoutés. |
 | Crontab / launchd du daily-sync | Relus depuis `[sync].mode` (`schedule` : heures de `[sync].times` ; `watch` : sondage `scripts/watch.py`, voir [Le coach dans la poche](mobile.md#mode-watch-ne-payer-le-llm-que-quand-garmin-a-du-neuf)) ; les lignes marquées sont remplacées, le reste de la crontab est conservé (sauvegarde dans `~/.config/ai-running-coach/`). |
+| Conteneur du chat, avec sa [synchronisation planifiée](dashboard/chat.md#synchronisation-dans-le-meme-conteneur) | Il garde en mémoire le code chargé à son démarrage : `/update-coach` lance `scripts/update-docker.sh`. Conteneur géré ailleurs (Coolify, Portainer) : redéployez-le vous-même. |
 | Unité Remote Control | Réécrite si son modèle a changé. |
 | Version du serveur `intervals-icu-mcp` (#165) | Source intervals.icu : `install.sh` réinstalle l'outil `uv` s'il n'est pas au commit épinglé (ancien serveur eddmann ou ancien commit du fork). `coach_doctor.py` le signale (`intervals_mcp_pin`). |
 | Lecteur FIT (`fitparse`) de l'environnement `intervals-icu-mcp` | Source intervals.icu : `fitparse` y est ajouté (sans réinstaller le serveur) pour que `fit-download` lise les FIT — sans lui, zones, GAP, VAM… restent vides. `coach_doctor.py` le signale (`fit_reader`). |

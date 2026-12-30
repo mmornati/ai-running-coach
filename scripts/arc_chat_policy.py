@@ -22,14 +22,14 @@ import socket
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arc_chat_backend import payload_hash, resolve_workspace_path  # noqa: E402
 
 ENGINE_ROOT = Path(__file__).resolve().parent.parent
-from coach_config import read_toml  # noqa: E402
+from coach_config import git_name, read_toml  # noqa: E402
 
 POLICY_FILE = "config/chat-policy.toml"
 
@@ -43,6 +43,9 @@ ECHO_LITERAL_RE = re.compile(r"""^echo(?:[ \t]+(?:"[^"$`\\!]*"|'[^']*'|[A-Za-z0-
 COMMENT_RE = re.compile(r"(^|\s)#")
 # Extensions refusées en écriture par le chat, même dans un dossier de données (fs.write).
 EXECUTABLE_SUFFIXES = (".py", ".pyc", ".pyw", ".sh", ".bash", ".zsh", ".command")
+# Refusés en écriture à toute profondeur : un dépôt git imbriqué fait exécuter à `git status` (versionnement du
+# workspace, hors des restrictions de l'IA) la commande écrite dans sa configuration.
+GIT_CONTROL_NAMES = (".git", ".gitmodules", ".gitattributes")
 # Entrée standard des scripts qui lisent du JSON (`[shell].stdin_scripts`, ex. arc_log.py) : deux
 # formes seulement, sans aucune expansion possible par le shell — une chaîne entre apostrophes
 # (rien n'est interprété entre ' ') ou un heredoc à délimiteur entre apostrophes (`<< 'EOF'`).
@@ -253,6 +256,11 @@ class Policy:
                                           for v in _as_list(merged["shell"].get("arc_read_dirs")))
                               if d.startswith(".arc/") and ".." not in d.split("/")
                               and not (d + "/").startswith(".arc/chat/")]
+        # Fichiers de `.arc/` ouverts un par un (lecture par un script, écriture) : vide dans le chat, posé par
+        # `arc_sync_run.py` pour la réponse brute que la synchronisation passe à `arc_index.py`.
+        self.arc_files: tuple = ()
+        # Restriction de plus sur (script, arguments), vérifiée à chaque maillon d'une chaîne : aucune dans le chat.
+        self.command_filter: Optional[Callable[[str, list], bool]] = None
         self.shell_scripts = _script_rules(rules or {}) or {k: dict(v) for k, v in DEFAULT_SCRIPTS.items()}
         self.fetch_domains = [d.lower() for d in _as_list(merged["web"].get("fetch_domains"))]
         # Verdict hors liste : une valeur inconnue vaut refus.
@@ -313,6 +321,10 @@ class Policy:
         parts = [p.casefold() for p in rel.split("/") if p]
         return any(fnmatch.fnmatchcase(part, pattern.casefold())
                    for part in parts for pattern in self.secret_patterns)
+
+    @staticmethod
+    def _git_control(rel: str) -> bool:
+        return any(git_name(part) in GIT_CONTROL_NAMES for part in rel.split("/"))
 
     def readable(self, raw: str) -> bool:
         """Le chat pourrait-il lire ce chemin ? Même règle que `fs.read` (`_locate`), pour les scripts qui
@@ -400,8 +412,10 @@ class Policy:
 
     def _fs_write_one(self, raw: str) -> str:
         rel = resolve_workspace_path(self.workspace, raw)
-        if rel is None or self._secret(rel) or "/" not in rel:
+        if rel is None or self._secret(rel) or self._git_control(rel) or "/" not in rel:
             return "deny"
+        if rel in self.arc_files:
+            return "allow"
         # Jamais de code exécutable dans les dossiers de données : le chat écrit des documents.
         if rel.lower().endswith(EXECUTABLE_SUFFIXES):
             return "deny"
@@ -580,7 +594,7 @@ class Policy:
 
     def _arc_readable(self, rel: str) -> bool:
         low = rel.casefold()
-        return any(low.startswith(d + "/") for d in self.arc_read_dirs)
+        return rel in self.arc_files or any(low.startswith(d + "/") for d in self.arc_read_dirs)
 
     def shell_refused_arg(self, command: str) -> str:
         """Argument qui fait refuser une commande dont la FORME est bonne (script autorisé, sans
@@ -658,6 +672,8 @@ class Policy:
         for prefix in self.shell_prefixes:
             head = prefix.split()
             if head and words[:len(head)] == head:
+                if self.command_filter and not self.command_filter(head[-1], words[len(head):]):
+                    return "deny"
                 return self._shell_args(head[-1], words[len(head):])
         return "deny"
 
@@ -748,7 +764,7 @@ class Policy:
         if self._in_arc(rel):                               # cible réelle : un lien vers `.arc/chat/` reste refusé
             return kind == "read" and self._arc_readable(rel)
         if kind == "write":                                 # sortie : uniquement les dossiers de données
-            return "/" in rel and rel.split("/", 1)[0] in self.write_dirs
+            return "/" in rel and not self._git_control(rel) and rel.split("/", 1)[0] in self.write_dirs
         return True
 
     # -- web -------------------------------------------------------------------------

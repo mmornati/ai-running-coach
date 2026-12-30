@@ -132,6 +132,14 @@ Clé `ANTHROPIC_API_KEY` dans `~/.config/ai-running-coach/llm.env` d'abord, puis
 (facturée au jeton, plafonnée par `[sync].daily_budget_eur`) sans toucher au chat. Détails :
 [Changer l'IA de la synchronisation](choisir-son-ia.md#changer-lia-de-la-synchronisation).
 
+### « git : dépôt imbriqué inattendu »
+
+Avec `[sync].git_autocommit = true`, la synchronisation cherche un dossier ou un fichier `.git` dans les dossiers de
+données avant de lancer git. Sa configuration peut contenir une commande que git exécuterait : si elle en trouve un,
+rien n'est versionné et la notification le signale. Les données du jour sont bien écrites. Regardez le chemin indiqué
+dans `logs/`, **sans lancer git dans ce dossier**, puis retirez ce `.git` si vous ne l'avez pas créé. Le message
+« contrôle des dossiers de données impossible » vient d'un dossier illisible : corrigez ses droits.
+
 ### Synchronisation sur une API (OpenRouter, Anthropic)
 
 Quand `[sync].api_key_env` est défini, ces échecs ont **leur propre notification** — ils

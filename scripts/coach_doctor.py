@@ -1485,7 +1485,7 @@ def check_llm_config(config: dict, workspace: Optional[Path] = None, probe_llm: 
         )
 
     problems: list = []
-    if runner not in ("claude", "codex", "copilot", "opencode", "gemini", "cursor"):
+    if runner not in ("crush", "claude", "codex", "copilot", "opencode", "gemini", "cursor"):
         problems.append(f"[sync].runner inconnu (« {runner} »)")
     sync_model = str(sync.get("model") or "")
     if runner == "opencode" and sync_model and "/" not in sync_model:

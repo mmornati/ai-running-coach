@@ -66,9 +66,9 @@ RUN case "$(uname -m)" in \
 FROM python:3.12-slim-trixie AS socle
 LABEL org.opencontainers.image.source="https://github.com/mmornati/ai-running-coach" \
       org.opencontainers.image.licenses="MIT"
-# tzdata : sans lui TZ est ignoré.
+# tzdata : sans lui TZ est ignoré. git et ssh : la synchronisation planifiée versionne le workspace.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates git openssh-client tzdata \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=garmin /opt /opt
 
@@ -81,6 +81,9 @@ ENV HOME=$ARC_HOME \
     PATH=/opt/bin:/usr/local/bin:/usr/bin:/bin \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
+# Compte nommé : ssh refuse de démarrer pour un UID absent de /etc/passwd.
+RUN (getent group "$ARC_GID" >/dev/null || /usr/sbin/groupadd -g "$ARC_GID" coach) \
+    && (getent passwd "$ARC_UID" >/dev/null || /usr/sbin/useradd -M -u "$ARC_UID" -g "$ARC_GID" -d "$HOME" -s /usr/sbin/nologin coach)
 RUN mkdir -p "$HOME/.garminconnect" "$HOME/.local/share/opencode" \
     && chown -R "$ARC_UID:$ARC_GID" "$HOME" \
     && chmod 700 "$HOME/.garminconnect"

@@ -53,7 +53,8 @@ check = true
 [sync]
 # Synchronisation automatique de la source sportive (voir docs/mobile.md et scripts/daily-sync.sh).
 # Exécuteur headless : "claude" | "codex" | "copilot" | "opencode" |
-# "gemini" | "cursor". L'application macOS choisit automatiquement celui qui
+# "gemini" | "cursor" | "crush" (moteur du chat en conteneur, OpenRouter ou modèle
+# local ; clé OPENROUTER_API_KEY par défaut). L'application macOS choisit automatiquement celui qui
 # correspond à l'assistant sélectionné ; une seule connexion initiale suffit.
 runner = "claude"
 # Modèle du runner : optionnel pour "opencode" (format fournisseur/modèle, ex.
@@ -73,7 +74,7 @@ api_key_env = ""
 # chemin relatif = depuis le workspace. Même valeur que [chat].opencode_data_dir.
 opencode_data_dir = ""
 # Plafond de dépense quotidien en EUR de la synchronisation. Appliqué seulement quand le
-# runner rapporte son coût (opencode, claude en mode API) : au-delà, le run est sauté
+# runner rapporte son coût (opencode, crush, claude en mode API) : au-delà, le run est sauté
 # et une notification part. Sans effet en abonnement.
 daily_budget_eur = 0.5
 # Déclenchement (réinstaller avec `./install.sh --daily-sync` après un changement) :

@@ -69,6 +69,7 @@ from arc_chat_policy import Policy  # noqa: E402
 import arc_chat_upload as UP  # noqa: E402
 import arc_family as FM  # noqa: E402
 import arc_notify  # noqa: E402
+import arc_sync_schedule  # noqa: E402
 from arc_family import (HOST_CACHE_TTL_S, _host_cache, _host_cache_lock,  # noqa: E402,F401
                         ip_in, is_loopback, resolve_host)
 from coach_config import ConfigError, read_toml  # noqa: E402
@@ -1719,6 +1720,9 @@ def serve(workspace: Path, port: Optional[int] = None, listen: Optional[str] = N
                 log("balayage des propositions expirées : erreur")
 
     threading.Thread(target=sweeper, name="chat-sweeper", daemon=True).start()
+    scheduler = arc_sync_schedule.Scheduler(workspace, log) if arc_sync_schedule.enabled() else None
+    if scheduler:
+        scheduler.start()
     shown = "127.0.0.1" if cfg["listen"] in LOOPBACK_HOSTS else cfg["listen"]
     print(f"URL: http://{shown}:{httpd.server_address[1]}/", flush=True)
     log(f"backend {backend.name}, auth {cfg['auth']}, budget {float(cfg['daily_budget_eur']):.2f} €/jour")
@@ -1736,8 +1740,9 @@ def serve(workspace: Path, port: Optional[int] = None, listen: Optional[str] = N
     finally:
         stop.set()
         httpd.server_close()
+        if scheduler:
+            scheduler.shutdown()
         backend.shutdown()
-
 
 
 # ---------------------------------------------------------------------------

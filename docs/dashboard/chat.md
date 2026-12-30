@@ -462,6 +462,49 @@ Si le service systemd du chat était installé, retirez-le (`scripts/coach-chat.
 et supprimez une éventuelle copie de `deploy/chat/traefik/dynamic.yml` : les labels la
 remplacent. Journal : `docker logs ai-running-coach-chat`.
 
+### Synchronisation dans le même conteneur
+
+Avec le backend `crush`, ce conteneur peut aussi faire la synchronisation planifiée : un seul moteur, un seul
+garmin-mcp, et ni cron ni Claude Code sur l'hôte. Les droits restent ceux d'une exécution sans surveillance :
+tout ce qui demanderait votre accord est refusé.
+
+1. Choisir Crush pour la synchronisation, sur l'hôte :
+
+    ```bash
+    python3 scripts/arc_llm.py sync openrouter --runner crush --model deepseek/deepseek-v4.1-flash-1214
+    ```
+
+2. Retirer la synchronisation de l'hôte : `crontab -e`, puis supprimer la ligne marquée
+   `# ai-running-coach daily-sync` (ou le LaunchAgent sur macOS). Retirez aussi `--daily-sync` (ou `--preset coach-server`) de
+   `~/.config/ai-running-coach/install-args` s'il y figure : sinon, la prochaine mise à jour la remettrait.
+3. Dans `deploy/dashboard/.env` : `ARC_CHAT_BACKEND=crush` et `ARC_SYNC_SCHEDULER=1`, puis
+   `scripts/update-docker.sh`.
+
+Vérifier : `docker logs` du conteneur annonce le planificateur, puis `logs/sync-AAAA-MM-JJ.log` montre un passage avec
+l'exécuteur `crush`. Si les deux planificateurs restent actifs, un verrou empêche deux synchronisations simultanées.
+
+Revenir au cron : `ARC_SYNC_SCHEDULER=0`, `scripts/update-docker.sh`, l'ancien exécuteur
+([`arc_llm.py sync …`](../choisir-son-ia.md#changer-lia-de-la-synchronisation)), puis `./install.sh --daily-sync`.
+
+Le conteneur suit `[sync].mode` (`watch` ou `schedule`), `watch_interval_min` et `times`, relus à chaque passage. En
+mode `schedule`, une heure passée pendant que le conteneur était arrêté n'est pas rattrapée. Les journaux restent dans
+`logs/`. Le mode famille n'est pas pris en charge : gardez-y le planificateur de l'hôte.
+
+**Push git** (`[sync].git_autocommit = true`, dépôt distant en SSH) : le conteneur ne voit pas `~/.ssh`. Donnez-lui une
+clé limitée au dépôt de votre workspace, à côté de `llm.env` :
+
+```bash
+ssh-keygen -t ed25519 -N "" -f ~/.config/ai-running-coach/git_deploy_key
+```
+
+```bash
+ssh-keyscan github.com > ~/.config/ai-running-coach/known_hosts
+```
+
+Comparez l'empreinte obtenue à celle que publie votre hébergeur, puis ajoutez `git_deploy_key.pub` au dépôt comme clé
+de déploiement **avec droit d'écriture** (GitHub : *Settings → Deploy keys*). Sans elle, la synchronisation se fait
+quand même, et la notification signale l'échec du push.
+
 ## Approuver depuis le téléphone
 
 Quand une carte d'approbation reste sans réponse (`ntfy_delay_s`, 60 s par défaut — ou tout de
@@ -509,7 +552,7 @@ fournisseur :
 | Action | Règle |
 |---|---|
 | Lire le workspace, lire Garmin / Intervals.icu | autorisé (jamais les fichiers de secrets) |
-| Écrire dans `activities/ medical/ nutrition/ planning/ rapports/ gear/` | autorisé |
+| Écrire dans `activities/ medical/ nutrition/ planning/ rapports/ gear/` | autorisé, sauf code exécutable et fichiers de contrôle git (`.git`, `.gitmodules`, `.gitattributes`) |
 | Écrire vers Garmin / Intervals.icu (planifier, supprimer, téléverser…) | **votre accord à chaque fois** |
 | Scripts du projet (`arc_index.py`, `arc_log.py`…) | autorisé, liste fermée **et options fermées** : chaque script n'accepte que ses options déclarées dans `config/chat-policy.toml`, et tout chemin doit rester dans le workspace (jamais absolu, `~`, `..`, secret ni `.arc/` — sauf en lecture sous `.arc/fit/`, `[shell].arc_read_dirs`) ; les sorties ne s'écrivent que sous `activities/ medical/ nutrition/ planning/ rapports/ gear/` |
 | Rattrapage du matériel Garmin (`garmin_gear_backfill.py`) | simulation autorisée ; `--apply` (qui écrit dans vos séances et votre profil) passe par la carte d'approbation |

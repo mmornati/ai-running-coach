@@ -225,6 +225,7 @@ permissions, mêmes scripts : météo, ligne de dépense…) mais paie au jeton 
 | `sync anthropic [--model claude-…]` | `claude -p` + API Anthropic, modèle par défaut `claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
 | `sync openrouter [--model …]` | `opencode` + OpenRouter | `OPENROUTER_API_KEY` |
 | `sync openrouter --runner claude [--model …]` | `claude -p` (Claude Code) + modèle OpenRouter | `OPENROUTER_API_KEY` |
+| `sync openrouter --runner crush [--model …]` | Crush + OpenRouter, le moteur du [chat en conteneur](dashboard/chat.md#synchronisation-dans-le-meme-conteneur) | `OPENROUTER_API_KEY` |
 | `sync openrouter-free` | `opencode` + modèle gratuit `:free` ([limites](#essai-gratuit)) | `OPENROUTER_API_KEY` |
 | `sync openai --model … [--base-url URL]` | `opencode` + API compatible OpenAI | `OPENAI_API_KEY` |
 | `sync claude-subscription` | `claude -p` sur votre abonnement Claude (retour en arrière) | aucune |
