@@ -32,7 +32,7 @@ class SyncRunTests(CrushTestCase):
     def test_ce_qui_demande_un_accord_est_refuse(self):
         out = self.sync(SCHEDULE, {"tool": "view", "input": {"file_path": ".env"}}, {"text": "Fini."})
         self.assertEqual([(r["tool"], r["verdict"]) for r in out["refused"]],
-                         [("mcp:garmin.schedule_week", "ask"), ("fs.read", "deny")])
+                         [("mcp:garmin.schedule_week", "deny"), ("fs.read", "deny")])
         self.assertTrue(out["ok"], out)
         self.assertEqual((out["result"], out["tools"]), ("Fini.", 2))
 
@@ -48,6 +48,31 @@ class SyncRunTests(CrushTestCase):
     def test_le_chat_garde_ce_fichier_ferme(self):
         policy = R.Policy.load(REPO, self.ws)
         self.assertEqual(policy.decide("fs.write", {"path": GEAR}), "deny")
+
+    def test_droits_reduits_a_ceux_de_la_sync(self):
+        """Permis au chat, refusé ici : personne ne regarde."""
+        decide = R.sync_policy(self.ws)[1]
+        chat = R.Policy.load(REPO, self.ws)
+        shell = lambda c: ("shell", {"command": "python3 scripts/" + c})  # noqa: E731
+        for tool, inp in (shell("arc_vanoor.py"), shell("coach_doctor.py"), shell("arc_index.py --rebuild"),
+                          shell("arc_index.py splits && python3 scripts/arc_vanoor.py"),
+                          ("mcp:garmin.download_activity_file", {}), ("mcp:garmin.download_workout", {}),
+                          ("web.fetch", {"url": "https://wttr.in/Lille?format=j1"})):
+            self.assertEqual(chat.decide(tool, inp), "allow", (tool, inp))
+            self.assertEqual(decide(tool, inp), "deny", (tool, inp))
+        self.assertEqual(decide("web.search", {"query": "x"}), "deny")
+        for tool, inp in (shell("arc_index.py"), shell("arc_index.py gear --activities 1"),
+                          shell("arc_guardrails.py day-advice --date 2026-12-30"), ("mcp:garmin.get_sleep_data", {}),
+                          ("fs.write", {"path": "medical/2026-12-30_health.md"})):
+            self.assertEqual(decide(tool, inp), "allow", (tool, inp))
+
+    def test_une_seule_source_de_sante(self):
+        (self.ws / "config").mkdir()
+        (self.ws / "config/workspace.user.toml").write_text(
+            '[health]\nsource = "openwearables"\n[health.openwearables]\nprovider = "oura"\n', encoding="utf-8")
+        decide = R.sync_policy(self.ws)[1]
+        self.assertEqual(decide("mcp:garmin.get_sleep_data", {}), "deny")
+        self.assertEqual(decide("mcp:garmin.get_activities", {}), "allow")
 
     def test_dossier_separe_du_chat(self):
         self.sync({"text": "Fini."})

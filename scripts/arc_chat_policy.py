@@ -22,7 +22,7 @@ import socket
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -256,6 +256,8 @@ class Policy:
         # Fichiers de `.arc/` ouverts un par un (lecture par un script, écriture) : vide dans le chat, posé par
         # `arc_sync_run.py` pour la réponse brute que la synchronisation passe à `arc_index.py`.
         self.arc_files: tuple = ()
+        # Restriction de plus sur (script, arguments), vérifiée à chaque maillon d'une chaîne : aucune dans le chat.
+        self.command_filter: Optional[Callable[[str, list], bool]] = None
         self.shell_scripts = _script_rules(rules or {}) or {k: dict(v) for k, v in DEFAULT_SCRIPTS.items()}
         self.fetch_domains = [d.lower() for d in _as_list(merged["web"].get("fetch_domains"))]
         # Verdict hors liste : une valeur inconnue vaut refus.
@@ -663,6 +665,8 @@ class Policy:
         for prefix in self.shell_prefixes:
             head = prefix.split()
             if head and words[:len(head)] == head:
+                if self.command_filter and not self.command_filter(head[-1], words[len(head):]):
+                    return "deny"
                 return self._shell_args(head[-1], words[len(head):])
         return "deny"
 

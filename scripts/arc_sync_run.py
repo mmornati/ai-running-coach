@@ -2,8 +2,9 @@
 """Un tour de coach sans personne devant l'écran, par la même couche que le chat.
 
 La synchronisation automatique passe ici par le backend choisi (`crush`, `opencode`), avec la même
-politique de permissions (`config/chat-policy.toml`). Une seule différence : tout ce qui demanderait
-l'accord de l'athlète est refusé.
+politique de permissions (`config/chat-policy.toml`), réduite à ce que permet `arc_sync_tools.py` : ni web,
+ni écriture distante, ni téléchargement, et les seules commandes de la synchronisation. Tout ce qui
+demanderait l'accord de l'athlète est refusé.
 
     arc_sync_run.py --workspace W --backend crush --model M [--base-url URL] [--api-key-env NOM] < consigne
 
@@ -21,13 +22,50 @@ import sys
 import threading
 import uuid
 from pathlib import Path
+from typing import Callable, Tuple
 
 import coach_setup
 from arc_chat_backend import BackendError, TurnContext, load_backend
 from arc_chat_policy import Policy
-from arc_sync_tools import SYNC_WRITE_PATHS
+from arc_health_source import data_source, effective_health_source
+from arc_index import load_config
+from arc_sync_tools import (GARMIN_WRITE_PREFIXES, SYNC_PYTHON_COMMANDS, SYNC_WRITE_PATHS,
+                            health_denied_tools, write_tools)
 
 ENGINE = Path(__file__).resolve().parent.parent
+
+
+def sync_command(script: str, args: list) -> bool:
+    """Commande de `SYNC_PYTHON_COMMANDS` ? "" = sans argument, None = tous les arguments."""
+    for name, prefixes in SYNC_PYTHON_COMMANDS:
+        if name == script:
+            return prefixes is None or (args[0] if args else "") in prefixes
+    return False
+
+
+def sync_policy(workspace: Path) -> Tuple[Policy, Callable[[str, dict], str]]:
+    """(politique, décision) : celle du chat, plus les refus propres à une exécution sans surveillance."""
+    policy = Policy.load(ENGINE, workspace)
+    policy.command_filter = sync_command
+    policy.write_dirs = [p[:-3] for p in SYNC_WRITE_PATHS if p.endswith("/**")]
+    policy.arc_files = tuple(p for p in SYNC_WRITE_PATHS if not p.endswith("/**"))
+    index_rules = policy.shell_scripts["scripts/arc_index.py"]
+    index_rules["read_options"] = [*index_rules.get("read_options", ()), "--garmin-gear-json"]
+    settings = load_config(workspace)
+    source = data_source(settings)
+    other_health = effective_health_source(settings, warn=False)[0] == "openwearables"
+    denied = {t for name in ("garmin", "intervals", "strava", "coros") for t in write_tools(name)}
+    denied.update(health_denied_tools(source, other_health))
+
+    def decide(tool: str, tool_input: dict) -> str:
+        if tool.startswith("web."):
+            return "deny"
+        name = tool.partition(".")[2] if tool.startswith("mcp:") else ""
+        if name and (name in denied or name.startswith(GARMIN_WRITE_PREFIXES)):
+            return "deny"
+        return policy.decide(tool, tool_input)
+
+    return policy, decide
 
 
 def run(workspace: Path, config: dict, prompt: str, language: str = "fr", trace=None) -> dict:
@@ -38,10 +76,7 @@ def run(workspace: Path, config: dict, prompt: str, language: str = "fr", trace=
     out = {"ok": False, "result": "", "reason": "", "error": "", "cost_eur": None, "tools": 0, "refused": []}
     text: list = []
     lock = threading.Lock()
-    policy = Policy.load(ENGINE, workspace)
-    policy.arc_files = tuple(p for p in SYNC_WRITE_PATHS if p.startswith(".arc/"))
-    index_rules = policy.shell_scripts["scripts/arc_index.py"]
-    index_rules["read_options"] = [*index_rules.get("read_options", ()), "--garmin-gear-json"]
+    policy, sync_decide = sync_policy(workspace)
 
     def emit(kind: str, payload: dict) -> None:
         with lock:
@@ -60,7 +95,7 @@ def run(workspace: Path, config: dict, prompt: str, language: str = "fr", trace=
                 out["reason"] = str(payload.get("reason") or "")
 
     def decide(tool: str, tool_input: dict) -> str:
-        verdict = policy.decide(tool, tool_input)
+        verdict = sync_decide(tool, tool_input)
         if verdict != "allow":
             with lock:
                 out["refused"].append({"tool": tool, "verdict": verdict, "input": str(tool_input)[:200]})
