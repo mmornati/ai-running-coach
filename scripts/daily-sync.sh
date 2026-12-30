@@ -156,7 +156,7 @@ if [[ "${ARC_SYNC_USE_CHAT_PROVIDER:-}" == "1" ]]; then
     _chat_base="$(toml_get chat base_url "")"
     _plan_model=""
     if [[ -n "$_chat_dir" && -z "$_chat_key" && -z "$_chat_base" ]]; then
-        _plan_model="$(python3 -c '
+        _plan_model="$(python3 -I -B -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 import arc_llm
@@ -378,6 +378,36 @@ load_llm_env() {
     [[ "${#RUNNER_ENV[@]}" -gt 0 ]]
 }
 
+# Runner claude + OPENROUTER_API_KEY : Claude Code reste l'exécuteur (mêmes outils, mêmes permissions),
+# seules ses requêtes au modèle partent chez OpenRouter, par son API compatible Anthropic.
+claude_via_openrouter() { [[ "$RUNNER" == "claude" && "$API_KEY_ENV" == "OPENROUTER_API_KEY" ]]; }
+
+# Traduit la clé lue par load_llm_env en variables de Claude Code. ANTHROPIC_API_KEY est vidée exprès :
+# une clé Anthropic héritée passerait avant le jeton OpenRouter. Tous les rôles (alias, sous-agents,
+# tâches de fond) visent le même modèle : sans cela, un sous-agent partirait sur un modèle Claude facturé.
+openrouter_env_for_claude() {
+    claude_via_openrouter || return 0
+    local key="${RUNNER_ENV[${#RUNNER_ENV[@]}-1]#*=}" model="${SYNC_MODEL#openrouter/}" routing
+    # Préférences de fournisseur (zdr, data_collection…) : même fichier que le chat, voir docs/choisir-son-ia.md.
+    routing="$(python3 -I -B -c '
+import json, os, sys
+path, model = sys.argv[1:3]
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as fh:
+        node = json.load(fh)
+    for name in ("provider", "openrouter", "models", model, "options", "provider"):
+        node = node.get(name) or {}
+    if node:
+        print(json.dumps({"provider": node}))' "$ARC_WORKSPACE/opencode.json" "$model" 2>/dev/null)" \
+        || die "opencode.json du workspace illisible : les réglages de confidentialité (ZDR) ne peuvent pas être appliqués — synchronisation abandonnée."
+    RUNNER_ENV=("ANTHROPIC_BASE_URL=https://openrouter.ai/api" "ANTHROPIC_AUTH_TOKEN=$key" "ANTHROPIC_API_KEY="
+        "ANTHROPIC_DEFAULT_OPUS_MODEL=$model" "ANTHROPIC_DEFAULT_SONNET_MODEL=$model"
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL=$model" "ANTHROPIC_DEFAULT_FABLE_MODEL=$model"
+        "CLAUDE_CODE_SUBAGENT_MODEL=$model" "CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1"
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+    [[ -z "$routing" ]] || RUNNER_ENV+=("CLAUDE_CODE_EXTRA_BODY=$routing")
+}
+
 # ---------------------------------------------------------------------------
 # Runner opencode : configuration locale au projet
 # ---------------------------------------------------------------------------
@@ -479,7 +509,7 @@ print(json.dumps(config, ensure_ascii=False, indent=2))
 '
 
 opencode_config_json() {
-    ARC_SYNC_COROS_WRITES="$SYNC_COROS_WRITE_TOOLS" python3 -c "$OC_CONFIG_PY" "$SYNC_MODEL" "$SYNC_BASE_URL" "$API_KEY_ENV" "$MCP_CONFIG" \
+    ARC_SYNC_COROS_WRITES="$SYNC_COROS_WRITE_TOOLS" python3 -I -B -c "$OC_CONFIG_PY" "$SYNC_MODEL" "$SYNC_BASE_URL" "$API_KEY_ENV" "$MCP_CONFIG" \
         "$SYNC_HEALTH_DENIED_TOOLS" "$SYNC_GARMIN_WRITE_TOOLS" \
         "$SYNC_INTERVALS_WRITE_TOOLS" "$SYNC_STRAVA_WRITE_TOOLS" \
         "${SUBSCRIPTION_ID:+subscription}"
@@ -532,7 +562,7 @@ print(json.dumps({
 '
 
 gemini_config_json() {
-    python3 -c "$GEMINI_CONFIG_PY" "$ARC_WORKSPACE/.gemini/settings.json" "$MCP_SERVER_NAME" \
+    python3 -I -B -c "$GEMINI_CONFIG_PY" "$ARC_WORKSPACE/.gemini/settings.json" "$MCP_SERVER_NAME" \
         "$SYNC_GARMIN_WRITE_PREFIXES" "$SYNC_READ_TOOLS" "$SYNC_DENY_TOOLS" "$SYNC_PYTHON_PREFIXES"
 }
 
@@ -544,7 +574,7 @@ cursor_denies_health() { cursor_denies_list "$SYNC_HEALTH_DENIED_TOOLS"; }
 cursor_denies_coros() { CURSOR_DENY_SERVER=coros cursor_denies_list "$SYNC_COROS_WRITE_TOOLS"; }
 cursor_denies_list() {
     # shellcheck disable=SC2086  # un nom d'outil par mot (aucun ne contient d'espace)
-    python3 -c '
+    python3 -I -B -c '
 import json, sys
 path, server = sys.argv[1:3]
 try:
@@ -626,7 +656,7 @@ elif mode == "error":
     print("\n".join(errors))
 '
 
-runner_output() { python3 -c "$RUNNER_OUTPUT_PY" "$1" "$OUTPUT_KIND"; }
+runner_output() { python3 -I -B -c "$RUNNER_OUTPUT_PY" "$1" "$OUTPUT_KIND"; }
 
 # ---------------------------------------------------------------------------
 # Budget quotidien — uniquement si le runner rapporte son coût
@@ -648,6 +678,54 @@ spent_today_eur() {
 
 over_budget() {
     awk -v s="$(spent_today_eur)" -v b="$DAILY_BUDGET_EUR" 'BEGIN { exit !(s + 0 >= b + 0) }'
+}
+
+# Total facturé à la clé OpenRouter (USD), vide si illisible. Claude Code ne connaît pas les tarifs
+# d'OpenRouter et annonce un coût cent fois trop haut : on compte l'écart de ce total avant / après le
+# run (un message du chat envoyé pendant ce temps y entre aussi). La clé passe par l'environnement.
+openrouter_usage() {
+    # -I : le dossier courant est le workspace, aucun module Python n'y est jamais cherché.
+    # -B : -I ignore PYTHONDONTWRITEBYTECODE, et un --dry-run ne doit écrire aucun .pyc.
+    env "${RUNNER_ENV[@]}" python3 -I -B -c '
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import arc_llm
+for attempt in range(3):
+    try:
+        status, body = arc_llm._http_json("GET", arc_llm.base_url() + "/api/v1/key", bearer=os.environ["ANTHROPIC_AUTH_TOKEN"], timeout=10)
+        if status == 200:
+            print("%.6f" % float(body["data"]["usage"]))
+            break
+        if status in (401, 403):
+            break
+    except Exception:
+        pass
+    time.sleep(float(os.environ.get("ARC_OPENROUTER_RETRY_S") or 3))' "$ARC_ENGINE_ROOT/scripts" 2>/dev/null || true
+}
+
+# Coût réel du run : <total avant>. OpenRouter met quelques secondes à compter les dernières requêtes.
+openrouter_run_cost() {
+    local before="$1" after=""
+    [[ -n "$before" ]] || return 0
+    sleep "${ARC_OPENROUTER_SETTLE_S:-10}"
+    after="$(openrouter_usage)"
+    [[ -n "$after" ]] || return 0
+    usage_delta "$after" "$before"
+}
+
+usage_delta() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; printf "%.6f", (d > 0 ? d : 0) }'; }
+
+# Plafond atteint : rien n'est lancé (exit 0 : ce n'est pas une panne), une notification par jour au plus.
+stop_over_budget() {
+    warn "Budget quotidien atteint ($(spent_today_eur)/$DAILY_BUDGET_EUR EUR) — synchronisation sautée."
+    local budget_marker
+    budget_marker="$LOG_DIR/.sync-budget-notified-$(date +%F)"
+    if [[ ! -e "$budget_marker" ]]; then
+        notify "💸 Sync $SOURCE_LABEL suspendue — budget atteint" 3 "moneybag,warning" \
+            "Budget quotidien de la synchronisation atteint ($(spent_today_eur) € sur $DAILY_BUDGET_EUR €) : run sauté. Ajustez [sync].daily_budget_eur ou relancez demain."
+        : > "$budget_marker"
+    fi
+    exit 0
 }
 
 record_spend() {
@@ -757,6 +835,8 @@ provider_label() {
     if [[ "$RUNNER" == "opencode" && -n "$SYNC_MODEL" ]]; then
         local p="${SYNC_MODEL%%/*}"
         printf '%s' "${p:-fournisseur LLM}"
+    elif claude_via_openrouter; then
+        printf 'OpenRouter'
     else
         printf 'Anthropic'
     fi
@@ -789,7 +869,12 @@ build_command() {
                 # traitement, donc bloc ```resume et détection 401 Garmin inchangés.
                 OUTPUT_KIND="claude-json"
                 CMD+=(--output-format json)
-                [[ -z "$SYNC_MODEL" ]] || CMD+=(--model "$SYNC_MODEL")
+                if claude_via_openrouter; then
+                    [[ -n "$SYNC_MODEL" ]] || die "[sync].model est obligatoire avec OPENROUTER_API_KEY (ex. deepseek/deepseek-v4.1-flash-1214)."
+                    CMD+=(--model "${SYNC_MODEL#openrouter/}")
+                elif [[ -n "$SYNC_MODEL" ]]; then
+                    CMD+=(--model "$SYNC_MODEL")
+                fi
             else
                 CMD+=(--output-format text)
             fi
@@ -1056,7 +1141,7 @@ TOKEN_ALERT_SENT_THIS_RUN=0
 restrict_garmin_tokens() {
     [[ "$SOURCE" == "garmin" ]] || return 0
     local d
-    d="$(python3 -c '
+    d="$(python3 -I -B -c '
 import json, sys
 try:
     value = json.load(open(sys.argv[1]))["mcpServers"]["garmin"]["env"]["GARMINTOKENS"]
@@ -1112,7 +1197,7 @@ check_token_alert() {
     fi
 
     local parsed
-    parsed="$(printf '%s' "$doctor_json" | python3 -c '
+    parsed="$(printf '%s' "$doctor_json" | python3 -I -B -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -1295,7 +1380,7 @@ ow_preflight() {
         log "Santé Open Wearables : instance joignable."
         return 0
     fi
-    code="$(printf '%s' "$out" | python3 -c '
+    code="$(printf '%s' "$out" | python3 -I -B -c '
 import json, sys
 try:
     print((json.load(sys.stdin).get("error") or {}).get("code", ""))
@@ -1325,7 +1410,7 @@ except Exception:
 mcp_gateway_only() {
     local config="${1:-$MCP_CONFIG}"
     [[ -f "$config" ]] || return 1
-    python3 -c '
+    python3 -I -B -c '
 import json, sys
 try:
     servers = json.load(open(sys.argv[1], encoding="utf-8")).get("mcpServers") or {}
@@ -1431,15 +1516,7 @@ main() {
     # on ne lance rien (exit 0 : ce n'est pas une panne) et on prévient UNE fois
     # par jour, pour qu'un mode watch ne spamme pas.
     if budget_enforced && over_budget; then
-        warn "Budget quotidien atteint ($(spent_today_eur)/$DAILY_BUDGET_EUR EUR) — synchronisation sautée."
-        local budget_marker
-        budget_marker="$LOG_DIR/.sync-budget-notified-$(date +%F)"
-        if [[ ! -e "$budget_marker" ]]; then
-            notify "💸 Sync $SOURCE_LABEL suspendue — budget atteint" 3 "moneybag,warning" \
-                "Budget quotidien de la synchronisation atteint ($(spent_today_eur) € sur $DAILY_BUDGET_EUR €) : run sauté. Ajustez [sync].daily_budget_eur ou relancez demain."
-            : > "$budget_marker"
-        fi
-        exit 0
+        stop_over_budget
     fi
     git_pull_before_run
     ow_preflight
@@ -1477,6 +1554,37 @@ main() {
             || die "Gemini : serveur MCP $MCP_SERVER_NAME absent de .gemini/settings.json — relancez ./install.sh (ou l'installation guidée)."
     fi
     # La clé n'est passée qu'à CE process (env), jamais exportée ici.
+    openrouter_env_for_claude
+    local usage_before=""
+    # Total laissé par un run du jour dont le coût n'a pas pu être lu.
+    local usage_pending
+    usage_pending="$LOG_DIR/.sync-openrouter-pending-$(date +%F)"
+    if claude_via_openrouter; then
+        usage_before="$(openrouter_usage)"
+        if [[ -z "$usage_before" ]] && budget_enforced; then
+            # Sans total de départ, le plafond quotidien ne protégerait plus rien : on ne lance pas le modèle.
+            echo "===== $(date '+%F %T') — fin code=1 durée=0s =====" >> "$LOG_FILE"
+            err "Total OpenRouter illisible (réseau ou clé refusée) : le plafond quotidien ne peut pas être appliqué — synchronisation abandonnée."
+            notify "❌ Sync $SOURCE_LABEL — OpenRouter injoignable" 4 "warning" \
+                "Le total facturé par OpenRouter est illisible (réseau coupé ou clé refusée) : la synchronisation n'a pas été lancée. Vérifiez : python3 scripts/arc_llm.py check --probe"
+            exit 1
+        fi
+        if [[ -n "$usage_before" && -s "$usage_pending" ]]; then
+            local pending
+            pending="$(head -n1 "$usage_pending")"
+            # Réglé AVANT de lancer le modèle : ce coût peut à lui seul épuiser le plafond du jour.
+            if [[ "$pending" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+                record_spend "$(usage_delta "$usage_before" "$pending")"
+            else
+                warn "Total OpenRouter en attente illisible ($usage_pending) : ignoré."
+            fi
+            rm -f "$usage_pending"
+            if budget_enforced && over_budget; then
+                echo "===== $(date '+%F %T') — fin code=0 durée=0s =====" >> "$LOG_FILE"
+                stop_over_budget
+            fi
+        fi
+    fi
     if [[ "${#RUNNER_ENV[@]}" -gt 0 ]]; then
         exec_cmd=(env "${RUNNER_ENV[@]}" "${exec_cmd[@]}")
     fi
@@ -1512,7 +1620,19 @@ main() {
         printf '%s\n' "$output" >> "$LOG_FILE"
         [[ -z "$provider_error" ]] || printf 'PROVIDER-ERREUR (%s) : %s\n' "$(provider_label)" "$provider_error" >> "$LOG_FILE"
         printf '%s\n' "$raw_output" >> "$LOG_FILE"
-        record_spend "$(printf '%s\n' "$raw_output" | runner_output cost)"
+        if claude_via_openrouter; then
+            local real_cost
+            real_cost="$(openrouter_run_cost "$usage_before")"
+            if [[ -n "$real_cost" ]]; then
+                rm -f "$usage_pending"
+                record_spend "$real_cost"
+            elif [[ -n "$usage_before" ]]; then
+                printf '%s\n' "$usage_before" > "$usage_pending"
+                warn "Coût OpenRouter illisible : il sera compté au prochain passage du jour."
+            fi
+        else
+            record_spend "$(printf '%s\n' "$raw_output" | runner_output cost)"
+        fi
     fi
     # Pied de run : code et durée, lus par scripts/arc_sync_status.py (vue « Synchro »).
     echo "===== $(date '+%F %T') — fin code=$rc durée=$((SECONDS - run_started))s =====" >> "$LOG_FILE"

@@ -149,6 +149,8 @@ def detect_provider(role: str, backend: str, model: str, key_env: str, base_url:
         return "opencode-other"
     if backend == "claude":
         # Chat : Claude Agent SDK, clé API uniquement. Sync : clé nommée = mode API, sinon abonnement.
+        if role == "sync" and key_env == "OPENROUTER_API_KEY":
+            return "openrouter"   # Claude Code reste l'exécuteur, le modèle est chez OpenRouter
         return "anthropic" if (role == "chat" or key_env) else "assistant"
     if backend in ASSISTANT_BINARY:
         return "assistant"

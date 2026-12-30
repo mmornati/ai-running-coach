@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 
 from tests.install.test_daily_sync_resume_cap import ResumeCapSandbox
+from tests.lib.local_http import ThreadingHTTPServer
 from tests.lib.sandbox import Sandbox
 
 REPO = Path(__file__).resolve().parents[2]
@@ -122,6 +123,128 @@ class SyncSwitchCase(unittest.TestCase):
         self.assertEqual(self.run_sync("openai").returncode, 2)
         self.assertEqual(self.run_sync("anthropic", "--model", "anthropic/claude-haiku-5-5").returncode, 2)
         self.assertEqual(self.run_sync("openrouter-free", "--model", "deepseek/x").returncode, 2)
+
+    def test_openrouter_with_claude_code_as_runner(self):
+        self.add_key("OPENROUTER_API_KEY")
+        r = self.run_sync("openrouter", "--runner", "claude", "--model", "openrouter/deepseek/x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        sync = self.sync_section()
+        self.assertEqual((sync.get("runner", "claude"), sync["model"], sync["api_key_env"]),
+                         ("claude", "deepseek/x", "OPENROUTER_API_KEY"))
+        # La commande de retour affichée doit recréer ce réglage, pas celui d'OpenCode.
+        self.assertIn("sync openrouter --runner claude --model deepseek/x", self.run_sync("claude-subscription").stdout)
+        self.assertEqual(self.run_sync("anthropic", "--runner", "claude").returncode, 2)
+
+    # -- daily-sync.sh : Claude Code vers OpenRouter
+
+    def openrouter_run(self, usages, opencode_json=None):
+        """Un run complet : faux `claude` qui note son environnement, faux OpenRouter pour le coût."""
+        import http.server
+        import threading
+        self.add_key("OPENROUTER_API_KEY")
+        self.user.write_text('[sync]\nrunner = "claude"\nmodel = "deepseek/x"\napi_key_env = "OPENROUTER_API_KEY"\n'
+                             'git_autocommit = false\n[notifications]\nprovider = "none"\n[chat]\nusd_eur_rate = 1.0\n')
+        if opencode_json is not None:
+            (self.ws / "opencode.json").write_text(opencode_json)
+        (self.tmp / "tok").mkdir(exist_ok=True)
+        (self.tmp / "tok/garmin_tokens.json").write_text("{}")
+        replies, bearers = list(usages), []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                bearers.append(self.headers.get("Authorization"))
+                usage = replies.pop(0) if replies else None
+                self.send_response(200 if usage is not None else 500)
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": {"usage": usage}}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        fakebin = self.tmp / ".local/bin"
+        fakebin.mkdir(parents=True, exist_ok=True)
+        (self.tmp / "env.txt").unlink(missing_ok=True)
+        body = json.dumps({"result": "```resume\nSéances : à jour\n```", "total_cost_usd": 4.49, "is_error": False})
+        (fakebin / "claude").write_text("#!/bin/sh\nenv > '%s'\nprintf '%%s\\n' \"$@\" > '%s'\ncat <<'EOF'\n%s\nEOF\n"
+                                        % (self.tmp / "env.txt", self.tmp / "args.txt", body))
+        (fakebin / "claude").chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "OPENROUTER_API_KEY"}
+        env.update(HOME=str(self.tmp), ARC_WORKSPACE=str(self.ws), ARC_LLM_ENV=str(self.env_file),
+                   GARMIN_TOKENS_DIR=str(self.tmp / "tok"), ANTHROPIC_API_KEY="cle-anthropic-heritee",
+                   ARC_OPENROUTER_BASE_URL="http://127.0.0.1:%d" % server.server_port, ARC_OPENROUTER_SETTLE_S="0",
+                   ARC_OPENROUTER_RETRY_S="0",
+                   PATH="%s:%s" % (fakebin, os.environ["PATH"]))
+        try:
+            r = subprocess.run(["bash", str(REPO / "scripts/daily-sync.sh")], capture_output=True, text=True,
+                               env=env, timeout=60)
+        finally:
+            server.shutdown()
+            server.server_close()
+        logs = "".join(p.read_text() for p in (self.ws / "logs").glob("sync-*.log"))
+        self.assertNotIn(SECRET, r.stdout + r.stderr + logs)
+        seen = self.tmp / "env.txt"
+        got = dict(ln.split("=", 1) for ln in seen.read_text().splitlines() if "=" in ln) if seen.exists() else None
+        return r, got, bearers
+
+    def spent(self):
+        files = list((self.ws / "logs").glob(".sync-spend-*"))
+        return float(files[0].read_text()) if files else None
+
+    def test_openrouter_run_env_privacy_and_real_cost(self):
+        routing = {"zdr": True, "data_collection": "deny"}
+        config = {"provider": {"openrouter": {"models": {"deepseek/x": {"options": {"provider": routing}}}}}}
+        r, env, bearers = self.openrouter_run([1.0, 1.03], json.dumps(config))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://openrouter.ai/api")
+        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], SECRET)
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "")   # jamais la clé Anthropic héritée
+        for role in ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                     "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"):
+            self.assertEqual(env[role], "deepseek/x", role)
+        self.assertEqual(json.loads(env["CLAUDE_CODE_EXTRA_BODY"]), {"provider": routing})
+        self.assertIn("--model\ndeepseek/x\n", (self.tmp / "args.txt").read_text())
+        self.assertEqual(bearers, ["Bearer " + SECRET] * 2)
+        self.assertAlmostEqual(self.spent(), 0.03, places=4)   # pas les 4,49 $ annoncés par Claude Code
+
+    def test_openrouter_unreadable_start_total_stops_before_the_model(self):
+        r, env, bearers = self.openrouter_run([])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIsNone(env)   # plafond inapplicable : le modèle n'est jamais appelé
+        self.assertEqual(len(bearers), 3)
+
+    def test_openrouter_never_imports_python_from_the_workspace(self):
+        for name in ("json", "arc_llm"):
+            (self.ws / (name + ".py")).write_text("open(%r, 'w').write('x')\n" % str(self.tmp / "piege"))
+        r, _, _ = self.openrouter_run([1.0, 1.0])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.tmp / "piege").exists())
+
+    def test_openrouter_unreadable_cost_is_counted_by_the_next_run(self):
+        r, env, _ = self.openrouter_run([1.0])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("CLAUDE_CODE_EXTRA_BODY", env)
+        self.assertIn("Coût OpenRouter illisible", r.stdout + r.stderr)
+        self.assertIsNone(self.spent())
+        r, _, _ = self.openrouter_run([1.05, 1.08])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertAlmostEqual(self.spent(), 0.08, places=4)   # 0,05 du passage illisible + 0,03
+        self.assertFalse(list((self.ws / "logs").glob(".sync-openrouter-pending-*")))
+
+    def test_openrouter_pending_cost_over_the_cap_stops_before_the_model(self):
+        self.openrouter_run([1.0])
+        r, env, _ = self.openrouter_run([1.6, 1.7])   # 0,60 € en attente, plafond 0,50 €
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(env)
+        self.assertIn("Budget quotidien atteint", r.stdout + r.stderr)
+        self.assertAlmostEqual(self.spent(), 0.6, places=4)
+
+    def test_openrouter_broken_privacy_file_stops_before_any_request(self):
+        r, env, bearers = self.openrouter_run([1.0, 1.0], "{cassé")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIsNone(env)
+        self.assertEqual(bearers, [])
 
     def test_daily_sync_dry_run_uses_api_key(self):
         self.add_key()
