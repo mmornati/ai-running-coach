@@ -130,7 +130,10 @@ squelette compare aussi le pic, le D+ et la sortie longue aux **exigences de
 la course** (cibles du score Trail Shape) et le coach relaie tout écart
 signalé — bloc trop court pour l'objectif, mise en route plus longue
 (`--lead-in-weeks`), course plus tardive ou objectif revu —, sans jamais forcer
-les garde-fous. Voir [Gabarits de périodisation](../plans.md).
+les garde-fous. Si l'athlète le décide, le bloc peut aussi construire le volume
+(`--progression build`) ou viser une durée de sortie longue
+(`--long-run-target-hours`) : plus exigeant, avec des alertes R2/R3/R6
+affichées (#372). Voir [Gabarits de périodisation](../plans.md).
 
 ### Score Trail Shape (#63)
 

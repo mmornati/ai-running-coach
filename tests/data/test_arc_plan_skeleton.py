@@ -855,5 +855,128 @@ class TestCliLeadIn(_CliWorkspace):
         self.assertIn("Exigences de la course", text)
 
 
+class TestBuildProgression(unittest.TestCase):
+    """#372 : le bloc construit le volume (`progression="build"`), sortie longue visée."""
+    HELD = {"hours": 25 / 6, "elev": 1400}      # 4 h 10, 1 400 m : le cas de l'issue
+    FULL = ("build", "lead_in")
+
+    def _build(self, **kw):
+        kw.setdefault("held_", held(**self.HELD))
+        return build(progression="build", **kw)
+
+    def _full(self, sk):
+        return [w for w in sk["weeks"] if w["type"] in self.FULL]
+
+    def _assert_climb(self, sk, key, start, limit=1.10):
+        last = start
+        for w in self._full(sk):
+            self.assertLessEqual(w[key], last * limit + 1e-6, (key, w["week_start"]))
+            self.assertGreaterEqual(w[key], last, (key, w["week_start"]))
+            last = w[key]
+
+    def test_held_is_the_default_and_unchanged(self):
+        a, b = build(held_=held(**self.HELD)), build(held_=held(**self.HELD), progression="held")
+        self.assertEqual(json.dumps(a, sort_keys=True), json.dumps(b, sort_keys=True))
+        self.assertEqual(a["progression"], {"mode": "held", "goal": None})
+        self.assertLess(a["peak"]["duration_s"], 5 * 3600)
+
+    def test_issue_scenario_reaches_seven_hours_within_ten_percent(self):
+        sk = self._build()
+        self.assertEqual(sk["status"], "ok")
+        self.assertGreaterEqual(sk["peak"]["duration_s"], 7 * 3600)
+        self.assertEqual(sk["weeks"][0]["target_duration_s"], 25 * 600)
+        self._assert_climb(sk, "target_duration_s", 25 * 600)
+        self._assert_climb(sk, "target_elevation_m", 1400)
+        self.assertEqual(sk["summary"]["adjusted_weeks"], 0)
+        self.assertTrue(sk["summary"]["block_free"])
+        self.assertTrue(any(_r2r3(w) for w in sk["weeks"]))             # `mean4` avertit toujours, visible
+        self.assertTrue(any("progression `build`" in w for w in sk["warnings"]))
+        rec = next(i for i, w in enumerate(sk["weeks"]) if w["type"] == "recovery")
+        self.assertLess(sk["weeks"][rec]["target_duration_s"], sk["weeks"][rec - 1]["target_duration_s"])
+        taper = next(w for w in sk["weeks"] if w["type"] == "taper")
+        self.assertAlmostEqual(taper["target_duration_s"], sk["peak"]["duration_s"] * 0.7, delta=60)
+
+    def test_long_run_target(self):
+        avail = dict(AVAIL, max_weekly_s=7.5 * 3600)
+        sk = self._build(availability=avail, long_run_target_s=4.25 * 3600, held_long_run_s=125 * 60)
+        self.assertEqual(sk["peak"]["duration_s"], 7.5 * 3600)
+        self.assertEqual(sk["progression"]["goal"]["source"], "max_hours")
+        self._assert_climb(sk, "long_run_target_s", 125 * 60)
+        self.assertEqual(max(w["long_run_target_s"] for w in self._full(sk)), 4.25 * 3600)
+        for w in self._full(sk):
+            self.assertIn("r6_long_run_share", [v["rule_id"] for v in w["guardrails"]["violations"]])
+            self.assertLessEqual(w["long_run_target_s"], w["target_duration_s"] * PS.LONG_RUN_SHARE_CEILING_PCT / 100)
+        self.assertTrue(any("(R6)" in w and "25-35 %" in w for w in sk["warnings"]))
+
+    def test_unreachable_targets_are_said_never_forced(self):
+        sk = self._build(held_=held(1.5, 300), long_run_target_s=6 * 3600)
+        self._assert_climb(sk, "target_duration_s", 1.5 * 3600)
+        text = " ".join(sk["warnings"])
+        self.assertIn("pic visé", text)
+        self.assertIn("sortie longue visée 6 h 00 non atteinte", text)
+        self.assertIn("plus longue sortie récente inconnue", text)
+
+    def test_long_run_target_in_held_mode(self):
+        sk = build(held_=held(**self.HELD), long_run_target_s=2.5 * 3600, held_long_run_s=100 * 60)
+        self.assertEqual([w["target_duration_s"] for w in sk["weeks"]],
+                         [w["target_duration_s"] for w in build(held_=held(**self.HELD))["weeks"]])
+        self._assert_climb(sk, "long_run_target_s", 100 * 60)
+        self.assertEqual(max(w["long_run_target_s"] for w in self._full(sk)), 2.5 * 3600)
+
+    def test_goal_comes_from_the_race_and_never_lowers_the_held_volume(self):
+        obj = {"distance_m": 43000.0, "elevation_gain_m": 2800.0}
+        sk = self._build(held_=held(25 / 6, 1400, 30), objective=obj)
+        self.assertEqual(sk["progression"]["goal"]["source"], "race_demand")
+        volume = next(c for c in sk["race_demand"]["components"] if c["id"] == "weekly_volume")
+        self.assertAlmostEqual(volume["ratio"], 1.0, delta=0.02)
+        other = self._build(held_=held(25 / 6, 1400, 30), objective={**obj, "race_date": "2030-01-01"})
+        self.assertEqual(other["progression"]["goal"]["source"], "template_indicative")
+        big = self._build(held_=held(12, 3000))
+        self.assertEqual(big["peak"]["duration_s"], 12 * 3600)
+
+    def test_all_templates_and_references_climb_without_reduction(self):
+        for ref in ("mean4", "previous_week"):
+            g = G.guardrail_settings({"guardrails": {"r2_volume_reference": ref}})
+            for t in TEMPLATES:
+                road = t["sport"] == "road"
+                sk = build(t, weeks=t["weeks"]["max"] + 4, sport=t["sport"], gconf=g, progression="build",
+                           held_=held(4, 0 if road else 800, 40 if road else 0))
+                self.assertEqual(sk["status"], "ok", (t["id"], ref))
+                self._assert_climb(sk, "target_duration_s", 4 * 3600)
+
+    def test_block_severity_still_reduces(self):
+        g = G.guardrail_settings({"guardrails": {"severity_r2_weekly_volume_jump": "block",
+                                                 "severity_r3_weekly_elevation_jump": "block"}})
+        sk = self._build(gconf=g)
+        self.assertGreater(sk["summary"]["adjusted_weeks"], 0)
+        self.assertEqual([v for w in sk["weeks"] for v in _r2r3(w)], [])
+
+    def test_irregular_or_flat_history_is_said(self):
+        weeks = [{"duration_s": h * 3600, "distance_m": 0, "elevation_gain_m": 60} for h in (4, 4, 0, 4)]
+        text = " ".join(self._build(held_=held(weeks=weeks))["warnings"])
+        self.assertIn("volume tenu irrégulier", text)
+        self.assertIn("D+ tenu très bas", text)
+
+    def test_bad_options(self):
+        with self.assertRaises(PS.SkeletonError):
+            build(progression="fast")
+        with self.assertRaises(PS.SkeletonError):
+            self._build(lead_in="flat")
+
+
+class TestCliProgression(_CliWorkspace):
+    def test_build_options(self):
+        data = json.loads(self._cli("--progression", "build", "--max-hours", "8", "--long-run-target-hours", "3.5").stdout)
+        self.assertEqual(data["progression"]["mode"], "build")
+        self.assertLessEqual(data["peak"]["duration_s"], 8 * 3600)
+        self.assertEqual(data["long_run_target"]["held_long_run_s"], 9000)      # index, 30 derniers jours
+        self.assertEqual(self._cli("--progression", "build", "--write").returncode, 0)   # les fichiers valident
+        for flag in ("--max-hours", "--long-run-target-hours", "--held-long-run-hours"):
+            bad = self._cli(flag, "0")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(flag, bad.stderr)
+            self.assertNotIn("Traceback", bad.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
