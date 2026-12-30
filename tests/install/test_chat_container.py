@@ -32,6 +32,14 @@ class ChatContainerTests(unittest.TestCase):
         tested = re.search(r'^OPENCODE_TESTED_VERSION = "([^"]+)"', backend, re.M).group(1)
         self.assertEqual(_arg("OPENCODE_VERSION"), tested)
 
+    def test_crush_aligne_sur_la_version_testee(self):
+        backend = (REPO / "scripts/arc_chat_crush.py").read_text(encoding="utf-8")
+        tested = re.search(r'^CRUSH_TESTED_VERSION = "([^"]+)"', backend, re.M).group(1)
+        self.assertEqual(_arg("CRUSH_VERSION"), tested)
+        for arch in ("X86_64", "ARM64"):
+            self.assertRegex(_arg(f"CRUSH_SHA256_{arch}"), r"^[0-9a-f]{64}$")
+        self.assertIn("sha256sum -c -", DOCKERFILE)
+
     def test_sso_obligatoire_sur_le_routeur_principal(self):
         self.assertIn("routers.arc-chat.middlewares=${TRAEFIK_AUTH_MIDDLEWARE:?", COMPOSE)
 

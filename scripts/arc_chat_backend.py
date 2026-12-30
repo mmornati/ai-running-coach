@@ -3,8 +3,8 @@
 
 Le service `scripts/arc_chat.py` parle au navigateur avec un protocole unique
 (événements SSE ci-dessous) ; chaque backend — `mock`, `claude` (Claude Agent SDK,
-`arc_chat_claude.py`), `opencode` (serveur OpenCode, `arc_chat_opencode.py`) —
-traduit son propre flux vers ce protocole. Le navigateur ne sait jamais quel
+`arc_chat_claude.py`), `opencode` (serveur OpenCode, `arc_chat_opencode.py`),
+`crush` (serveur Crush, `arc_chat_crush.py`, expérimental) — traduit son propre flux vers ce protocole. Le navigateur ne sait jamais quel
 modèle tourne derrière.
 
 Les outils sont ramenés à des noms **canoniques** avant de passer par la
@@ -289,7 +289,10 @@ def load_backend(name: str, workspace: Path, config: dict) -> ChatBackend:
     if name == "opencode":
         from arc_chat_opencode import OpenCodeBackend  # type: ignore
         return OpenCodeBackend(workspace, config)
-    raise BackendError(f"Backend de chat inconnu : {name!r} (mock | claude | opencode)")
+    if name == "crush":
+        from arc_chat_crush import CrushBackend  # type: ignore
+        return CrushBackend(workspace, config)
+    raise BackendError(f"Backend de chat inconnu : {name!r} (mock | claude | opencode | crush)")
 
 
 def resolve_workspace_path(workspace: Path, raw: Optional[str]) -> Optional[str]:

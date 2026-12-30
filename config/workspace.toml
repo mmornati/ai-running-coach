@@ -346,9 +346,10 @@ severity_r8_session_spike = "warn"
 # `./install.sh --chat`) facturé au token — clé API dans ~/.config/ai-running-coach/llm.env.
 enabled = false
 # Moteur : "claude" (Claude Agent SDK) | "opencode" (OpenRouter, OpenAI, Mistral, Ollama…)
-# | "mock" (tests). `./install.sh --llm …` écrit backend, model et api_key_env.
+# | "crush" (OpenRouter ou modèle local, bien moins de mémoire, expérimental ; voir
+# docs/dashboard/chat.md) | "mock" (tests). `./install.sh --llm …` écrit backend, model et api_key_env.
 backend = "claude"
-# Modèle. Backend opencode : identifiant fournisseur/modèle, ex. "openrouter/deepseek/deepseek-v4.1-flash".
+# Modèle. Backends opencode et crush : identifiant fournisseur/modèle, ex. "openrouter/deepseek/deepseek-v4.1-flash".
 model = "claude-sonnet-5-5"
 # Backend opencode + API compatible OpenAI autre qu'OpenRouter.
 base_url = ""

@@ -134,7 +134,7 @@ def detect_provider(role: str, backend: str, model: str, key_env: str, base_url:
         return "mock"
     if sub is not None:
         return sub["id"]
-    if backend == "opencode":
+    if backend in ("opencode", "crush"):
         if role == "sync" and not key_env and not base_url:
             return "opencode-global"   # la sync ne reçoit aucune clé du coach : connexion propre à OpenCode
         prefix = model.partition("/")[0]

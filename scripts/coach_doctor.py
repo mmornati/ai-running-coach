@@ -1497,10 +1497,10 @@ def check_llm_config(config: dict, workspace: Optional[Path] = None, probe_llm: 
     if chat_on:
         backend = chat.get("backend", "claude")
         model = str(chat.get("model") or "")
-        if backend not in ("claude", "opencode", "mock"):
+        if backend not in ("claude", "opencode", "crush", "mock"):
             problems.append(f"[chat].backend inconnu (« {backend} »)")
-        if backend == "opencode" and "/" not in model:
-            problems.append("[chat].model doit être au format fournisseur/modèle pour le backend opencode")
+        if backend in ("opencode", "crush") and "/" not in model:
+            problems.append(f"[chat].model doit être au format fournisseur/modèle pour le backend {backend}")
         if backend == "claude" and "/" in model:
             problems.append("[chat].model ressemble à un identifiant OpenCode alors que le backend est claude")
 
