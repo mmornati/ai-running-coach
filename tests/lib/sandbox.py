@@ -356,7 +356,8 @@ class Sandbox:
     def tree(self, *roots: Path) -> dict:
         """Empreinte d'un arbre : chemin relatif → contenu ou cible du lien.
 
-        Sert aux tests d'idempotence et de dry-run.
+        Sert aux tests d'idempotence et de dry-run. Les `__pycache__` sont exclus : Python
+        les écrit au premier import, et leur présence dépend de l'ordre des tests.
         """
         snapshot = {}
         for root in roots or (self.home, self.repo):
@@ -364,6 +365,8 @@ class Sandbox:
             if not root.exists():
                 continue
             for path in sorted(root.rglob("*")):
+                if "__pycache__" in path.parts:
+                    continue
                 key = str(path.relative_to(self.root))
                 if path.is_symlink():
                     snapshot[key] = f"-> {os.readlink(path)}"
