@@ -1050,14 +1050,10 @@ GIT_ID=(-c user.name="${GIT_AUTHOR_NAME:-ai-running-coach}" -c user.email="${GIT
 git_workspace_safe() {
     local found
     found="$(python3 -I -B -c '
-import os, sys
+import sys
 sys.path.insert(0, sys.argv[1])
-from coach_config import DATA_DIRS
-for name in DATA_DIRS:
-    for base, dirs, files in os.walk(os.path.join(sys.argv[2], name)):
-        for entry in dirs + files:
-            if entry.casefold() == ".git":
-                sys.exit(print(os.path.relpath(os.path.join(base, entry), sys.argv[2])))
+from coach_config import nested_git
+print(nested_git(sys.argv[2]))
 ' "$ARC_ENGINE_ROOT/scripts" "$ARC_WORKSPACE")" || { warn "git : contrôle des dossiers de données impossible — rien n'est versionné."; return 1; }
     [[ -z "$found" ]] && return 0
     warn "git : dépôt imbriqué inattendu ($found) — rien n'est versionné. Examinez-le sans y lancer git, puis retirez-le."

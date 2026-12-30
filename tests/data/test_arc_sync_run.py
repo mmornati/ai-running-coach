@@ -75,6 +75,21 @@ class SyncRunTests(CrushTestCase):
             self.assertEqual(decide("fs.write", {"path": "planning/x/git.md", "content": "x"}), "allow")
         self.assertFalse(R.Policy.load(REPO, self.ws)._shell_value("planning/x/.git/config", "write"))
 
+    def test_controle_des_depots_imbriques_avant_git(self):
+        from coach_config import nested_git
+        self.assertEqual(nested_git(self.ws), "")
+        for name in (".git", ".GIT", ".g\u200cit"):
+            path = self.ws / "activities/x" / name
+            path.mkdir(parents=True)
+            self.assertEqual(nested_git(self.ws), f"activities/x/{name}")
+            path.rmdir()
+        if os.getuid():                                    # root lit tout
+            closed = self.ws / "activities/x"
+            closed.chmod(0)
+            self.addCleanup(closed.chmod, 0o700)
+            with self.assertRaises(OSError):
+                nested_git(self.ws)
+
     def test_une_seule_source_de_sante(self):
         (self.ws / "config").mkdir()
         (self.ws / "config/workspace.user.toml").write_text(

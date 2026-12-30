@@ -21,7 +21,6 @@ import shlex
 import socket
 import sys
 import threading
-import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 from urllib.parse import urlsplit
@@ -30,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arc_chat_backend import payload_hash, resolve_workspace_path  # noqa: E402
 
 ENGINE_ROOT = Path(__file__).resolve().parent.parent
-from coach_config import read_toml  # noqa: E402
+from coach_config import git_name, read_toml  # noqa: E402
 
 POLICY_FILE = "config/chat-policy.toml"
 
@@ -325,9 +324,7 @@ class Policy:
 
     @staticmethod
     def _git_control(rel: str) -> bool:
-        # Caractères invisibles ignorés : certains systèmes de fichiers (HFS+) les ignorent aussi.
-        parts = ("".join(c for c in p if unicodedata.category(c) != "Cf").casefold() for p in rel.split("/"))
-        return any(p.rstrip(". ") in GIT_CONTROL_NAMES for p in parts)
+        return any(git_name(part) in GIT_CONTROL_NAMES for part in rel.split("/"))
 
     def readable(self, raw: str) -> bool:
         """Le chat pourrait-il lire ce chemin ? Même règle que `fs.read` (`_locate`), pour les scripts qui
