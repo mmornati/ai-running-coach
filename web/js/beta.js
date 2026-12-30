@@ -222,19 +222,26 @@ export function ribbon(block, summary, { selected = null } = {}) {
   const sel = selected ? weeks.find((w) => w.week_start === selected) : null;
   const pct = (x) => `${(x / 10).toFixed(2)}%`;
   const raceX = raceShown ? X(raceDate) : null;
-  // Courses intermédiaires : étiquette sur l'un des deux niveaux, là où elle ne recouvre ni une autre,
-  // ni celle de l'objectif (niveau haut), ni un mât ; sans place, fanion seul (nom dans la ligne de lecture).
+  // Courses intermédiaires : étiquette sur l'un des deux niveaux, d'un côté ou de l'autre du mât, là où elle ne
+  // recouvre ni une autre étiquette (celle de l'objectif est en haut), ni un mât ; sans place, fanion seul
+  // (nom dans la ligne de lecture).
   const tuneUps = ((block && block.tune_ups) || []).filter((r) => r.date >= start && r.date < end);
-  const span1000 = (x, w) => (x < 550 ? [x, x + w] : [x - w, x]);
+  const span1000 = (x, w, left = x < 550) => (left ? [x, x + w] : [x - w, x]);
   const taken = [[], raceX !== null ? [span1000(raceX, 320)] : []];
+  // Un fanion bas n'atteint pas le niveau haut ; un fanion haut n'y est posé qu'avec son étiquette, dans `taken`.
+  const masts = [...tuneUps.map((r) => X(r.date)), ...(raceX !== null ? [raceX] : [])];
+  const PENNANT = 15;
   const flags = tuneUps.map((r) => {
-    const x = X(r.date), box = span1000(x, 240);
-    const free = (l, [a, b]) => taken[l].every(([c, d]) => b <= c || a >= d);
-    const level = [0, 1].find((l) => free(l, box) && (l === 0 || free(0, [x, x])));
-    if (level !== undefined) taken[level].push(box);
-    if (level === 1) taken[0].push([x, x]);
-    const label = level === undefined ? "" : `<span class="rk-tuneup__label" title="${F.esc(r.name)}"><span class="rk-tuneup__name">${F.esc(r.name)}</span> <small>${F.dayShort(r.date)}</small></span>`;
-    return `<span class="rk-tuneup${x < 550 ? " is-left" : ""}${level === 1 ? " is-high" : ""}" data-vars="--x:${pct(x)}">${label}</span>`;
+    const x = X(r.date);
+    const free = (l, [a, b]) => a >= 0 && b <= 1000 && taken[l].every(([c, d]) => b <= c || a >= d)
+      && (l === 1 || masts.every((m) => m === x || b <= m || a >= m + PENNANT));
+    const spots = [0, 1].flatMap((level) => [x < 550, x >= 550].map((left) => ({ level, left, box: span1000(x, 240, left) })))
+      .filter((s) => free(s.level, s.box));
+    // De préférence sans croiser « vous êtes ici » ; à défaut, mieux vaut un nom croisé que pas de nom.
+    const spot = spots.find(({ box: [a, b] }) => !todayShown || b <= todayX || a >= todayX) || spots[0];
+    if (spot) taken[spot.level].push(spot.box);
+    const label = spot ? `<span class="rk-tuneup__label" title="${F.esc(r.name)}"><span class="rk-tuneup__name">${F.esc(r.name)}</span> <small>${F.dayShort(r.date)}</small></span>` : "";
+    return `<span class="rk-tuneup${spot && spot.left ? " is-left" : ""}${spot && spot.level === 1 ? " is-high" : ""}" data-vars="--x:${pct(x)}">${label}</span>`;
   }).join("");
 
   const describe = (w, i) => {
