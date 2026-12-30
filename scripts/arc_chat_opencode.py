@@ -77,7 +77,7 @@ from arc_chat_backend import (SYSTEM_ADDENDUM, system_addendum, BackendError, Ch
 from arc_chat_tools import (REFUSAL_DENY, display_input, fs_list_input, gate, map_leanproxy,
                             parse_unified_diff, remember_result, short, summarize_tool, usd_to_eur)
 
-OPENCODE_TESTED_VERSION = "1.18.35"
+OPENCODE_TESTED_VERSION = "1.19.6"
 DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"
 # Début du texte d'erreur d'OpenCode 1.18 pour un appel refusé par une règle `permission` de sa configuration.
 NATIVE_DENIAL = "specified a rule which prevents"
