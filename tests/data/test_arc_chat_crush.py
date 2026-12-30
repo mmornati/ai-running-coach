@@ -236,7 +236,8 @@ class TurnTests(CrushTestCase):
 
     def test_serveur_mort_puis_relance(self):
         backend = self.backend()
-        with self.assertRaisesRegex(BackendError, "arrêté pendant le tour"):
+        # Le serveur peut mourir avant ou après avoir accusé réception du message : deux textes possibles.
+        with self.assertRaisesRegex(BackendError, "arrêté pendant le tour|injoignable"):
             self.turn(backend, [{"die": True}])
         self.turn(backend, [{"text": "revenu"}])       # session inconnue du nouveau serveur : recréée
         self.assertEqual(self.of("done"), [{"reason": "end_turn"}])
