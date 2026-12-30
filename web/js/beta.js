@@ -219,9 +219,30 @@ export function ribbon(block, summary, { selected = null } = {}) {
     if (d.endsWith("-01")) months.push({ x: X(d), label: `1${NB}${MONTH.format(F.parseDate(d))}` });
   }
   const todayX = X(today);
-  const raceX = raceShown ? X(raceDate) : null;
   const sel = selected ? weeks.find((w) => w.week_start === selected) : null;
   const pct = (x) => `${(x / 10).toFixed(2)}%`;
+  const raceX = raceShown ? X(raceDate) : null;
+  // Courses intermédiaires : étiquette sur l'un des deux niveaux, d'un côté ou de l'autre du mât, là où elle ne
+  // recouvre ni une autre étiquette (celle de l'objectif est en haut), ni un mât ; sans place, fanion seul
+  // (nom dans la ligne de lecture).
+  const tuneUps = ((block && block.tune_ups) || []).filter((r) => r.date >= start && r.date < end);
+  const span1000 = (x, w, left = x < 550) => (left ? [x, x + w] : [x - w, x]);
+  const taken = [[], raceX !== null ? [span1000(raceX, 320)] : []];
+  // Un fanion bas n'atteint pas le niveau haut ; un fanion haut n'y est posé qu'avec son étiquette, dans `taken`.
+  const masts = [...tuneUps.map((r) => X(r.date)), ...(raceX !== null ? [raceX] : [])];
+  const PENNANT = 15;
+  const flags = tuneUps.map((r) => {
+    const x = X(r.date);
+    const free = (l, [a, b]) => a >= 0 && b <= 1000 && taken[l].every(([c, d]) => b <= c || a >= d)
+      && (l === 1 || masts.every((m) => m === x || b <= m || a >= m + PENNANT));
+    const spots = [0, 1].flatMap((level) => [x < 550, x >= 550].map((left) => ({ level, left, box: span1000(x, 240, left) })))
+      .filter((s) => free(s.level, s.box));
+    // De préférence sans croiser « vous êtes ici » ; à défaut, mieux vaut un nom croisé que pas de nom.
+    const spot = spots.find(({ box: [a, b] }) => !todayShown || b <= todayX || a >= todayX) || spots[0];
+    if (spot) taken[spot.level].push(spot.box);
+    const label = spot ? `<span class="rk-tuneup__label" title="${F.esc(r.name)}"><span class="rk-tuneup__name">${F.esc(r.name)}</span> <small>${F.dayShort(r.date)}</small></span>` : "";
+    return `<span class="rk-tuneup${spot && spot.left ? " is-left" : ""}${spot && spot.level === 1 ? " is-high" : ""}" data-vars="--x:${pct(x)}">${label}</span>`;
+  }).join("");
 
   const describe = (w, i) => {
     const bits = [`Semaine du ${F.dayShort(w.week_start)}`];
@@ -232,6 +253,7 @@ export function ribbon(block, summary, { selected = null } = {}) {
       if (w.done && w.week_start <= today) bits.push(`réalisé ${F.hours(w.done.duration_s)}${w.done.partial ? " (en cours)" : ""}`);
       if (w.is_race_week) bits.push("semaine de course");
     }
+    for (const r of tuneUps) if (mondayOf(r.date) === w.week_start) bits.push(`course : ${r.name}, ${F.dayShort(r.date)}`);
     return bits.join(" · ");
   };
   const current = weeks.findIndex((w) => w.week_start <= today && today < F.addDays(w.week_start, 7));
@@ -250,6 +272,7 @@ export function ribbon(block, summary, { selected = null } = {}) {
         ${weeks.slice(1).map((w) => `<line class="rk-profile__tick" x1="${X(w.week_start).toFixed(1)}" y1="${H - 4}" x2="${X(w.week_start).toFixed(1)}" y2="${H}"/>`).join("")}
         <line class="rk-profile__base" x1="0" y1="${H - 0.5}" x2="1000" y2="${H - 0.5}"/>
       </svg>
+      ${flags}
       ${todayShown ? `<span class="rk-pin${todayX < 110 ? " is-start" : todayX > 890 ? " is-end" : ""}" data-vars="--x:${pct(todayX)}"><span class="rk-pin__label">Vous êtes ici</span></span>` : ""}
       ${raceX !== null ? `<span class="rk-finish${raceX < 550 ? " is-left" : ""}" data-vars="--x:${pct(raceX)}"><span class="rk-finish__label" title="${F.esc(raceName)}"><span class="rk-finish__name">${F.esc(raceName)}</span><small>${racePast ? "couru le " : ""}${F.dayShort(raceDate)}</small></span></span>` : ""}
       <div class="rk-profile__hits">${weeks.map((w, i) => `<a class="rk-profile__hit${w.week_start === selected ? " is-selected" : ""}" data-vars="--a:${pct(X(w.week_start))};--w:${pct(X(F.addDays(w.week_start, 7)) - X(w.week_start))}" href="#/semaine?debut=${w.week_start}" data-i="${i}" aria-label="${F.esc(describe(w, i))}"></a>`).join("")}</div>

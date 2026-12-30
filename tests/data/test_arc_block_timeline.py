@@ -168,6 +168,28 @@ class TestApiBlock(unittest.TestCase):
         self.assertEqual((w[0]["target_duration_s"], w[0]["target_duration_from_sessions"]), (3300, True))
         self.assertIsNone(w[1]["target_duration_s"])
 
+    def test_tune_ups_from_objective_field(self):
+        week = {"arc": 1, "kind": "week", "week_start": "2027-05-03", "location": "X", "sessions": [
+            {"date": "2027-05-09", "sport": "trail", "title": "Séance de course", "intensity": "race"}]}
+        (self.ws / "planning/Semaine_2027-05-03.md").write_text(      # jamais une source de fanion
+            f"# Semaine\n\n```arc\n{json.dumps(week)}\n```\n", encoding="utf-8")
+        (self.ws / "planning/active_objective.md").write_text(
+            "# Objectif\n\n- **Nom** : Objectif\n- **Date** : 2027-06-19\n"
+            "- **Courses intermédiaires** : 2027-05-16 Semi des Tilleuls, 21,1 km ; 2027-04-11 : Trail du Solstice ;"
+            " 2027-06-19 Objectif ; 2027-02-30 Impossible ; 10 km en mars ; <!-- AAAA-MM-JJ Nom -->\n", encoding="utf-8")
+        store = S.Store(self.ws, memory=True, today="2026-12-24")
+        self.assertEqual(S.api_block(store, {})["tune_ups"], [
+            {"date": "2027-04-11", "name": "Trail du Solstice"}, {"date": "2027-05-16", "name": "Semi des Tilleuls, 21,1 km"}])
+
+    def test_tune_ups_date_separators(self):
+        for sep in (" ", ": ", " : ", ", ", " — ", "\t", "\u00a0"):
+            self.assertEqual(BT.tune_ups(f"2027-04-11{sep}Trail", None), [{"date": "2027-04-11", "name": "Trail"}], repr(sep))
+        self.assertEqual(BT.tune_ups("2027-04-11", None), [{"date": "2027-04-11", "name": "Course"}])
+
+    def test_tune_ups_empty_field(self):
+        for field in (None, "", "aucune"):
+            self.assertEqual(BT.tune_ups(field, "2027-06-19"), [])
+
     def test_no_plan(self):
         store = S.Store(self.ws, memory=True, today="2026-09-30")
         self.assertEqual(S.api_block(store, {})["status"], "no_plan")

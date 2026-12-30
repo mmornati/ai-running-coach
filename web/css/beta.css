@@ -377,6 +377,16 @@
   & .rk-finish.is-left .rk-finish__label { right: auto; left: 1.4rem; text-align: left; }
   & .rk-finish__label small { display: block; white-space: nowrap; font-size: 0.82rem; font-weight: 500; color: var(--ink-soft); text-transform: none; letter-spacing: 0.02em; }
 
+  /* Courses intermédiaires : fanion plus court que le mât de l'objectif, texte non gras, en bas du profil. */
+  & .rk-tuneup { position: absolute; left: var(--x); bottom: 0; height: 2.4rem; width: 0; pointer-events: none; }
+  & .rk-tuneup.is-high { height: 4rem; }
+  & .rk-tuneup::before { content: ""; position: absolute; left: -0.75px; top: 0; bottom: 0; width: 1.5px; background: var(--ink-soft); }
+  & .rk-tuneup::after { content: ""; position: absolute; left: 0.75px; top: 0; width: 0.7rem; height: 0.55rem; background: var(--ink-soft); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+  & .rk-tuneup__label { position: absolute; top: -0.15rem; right: 0.35rem; display: flex; gap: 0.3rem; width: max-content; max-width: min(13rem, 30vw); font: 400 0.82rem/1.1 var(--rk-cond); color: var(--ink); text-shadow: 0 0 3px var(--surface), 0 0 3px var(--surface); white-space: nowrap; }
+  & .rk-tuneup__name { overflow: hidden; text-overflow: ellipsis; }
+  & .rk-tuneup__label small { font-size: inherit; color: var(--ink-soft); }
+  & .rk-tuneup.is-left .rk-tuneup__label { right: auto; left: 0.95rem; }
+
   & .rk-profile__hits { position: absolute; inset: 0; z-index: 1; }
   & .rk-profile__hit { position: absolute; top: 0; bottom: 0; left: var(--a); width: var(--w); border-radius: 0.2rem; }
   & .rk-profile__hit:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
@@ -460,6 +470,7 @@
     & .rk-sheet-card__head { padding-left: 0.95rem; padding-right: 0.95rem; }
     & .rk-profile__legend { display: none; }
     & .rk-finish__label { font-size: 0.82rem; }
+    & .rk-tuneup__label { display: none; }
     /* Barrières : libellé et référence à gauche, valeur et état à droite. */
     & .rk-cutoffs tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label value" "ref state"; column-gap: 0.75rem; padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
     & .rk-cutoffs tr:last-child { border-bottom: 0; }

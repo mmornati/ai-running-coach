@@ -2011,7 +2011,7 @@ struct SetupView: View {
                                     ProfileField(label: "Volume cible", placeholder: "70 km / 9 h", text: $model.choices.targetVolume)
                                     ProfileField(label: "Séances qualité", placeholder: "2 par semaine", text: $model.choices.qualitySessions)
                                     ProfileField(label: "Indisponibilités", placeholder: "Vacances du 10 au 17 avril…", text: $model.choices.objectiveUnavailability)
-                                    ProfileField(label: "Courses intermédiaires", placeholder: "Semi le 15 mars…", text: $model.choices.intermediateRaces)
+                                    ProfileField(label: "Courses intermédiaires", placeholder: "2027-03-14 Semi ; 2027-05-16 Trail…", text: $model.choices.intermediateRaces)
                                     ProfileField(label: "Limites médicales", placeholder: "Aucune, ou consignes en cours", text: $model.choices.medicalLimits)
                                 }.padding(.top, 8)
                             }
