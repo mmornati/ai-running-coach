@@ -12,21 +12,27 @@ services:
   chat:
     build:
       context: ../chat
+      # Variante de l'image : la même valeur que [chat].backend du workspace.
+      target: "${ARC_CHAT_BACKEND:-opencode}"
       args:
-        ARC_HOME: "${ARC_HOME:?ARC_HOME manquant dans .env (le dossier personnel sur l hôte)}"
-        ARC_UID: "${ARC_UID:-1000}"
-        ARC_GID: "${ARC_GID:-1000}"
         ARC_REVISION: "${ARC_REVISION:-}"
     image: ai-running-coach-chat:local
     container_name: ai-running-coach-chat
     restart: unless-stopped
     user: "${ARC_UID:-1000}:${ARC_GID:-1000}"
+    # Même valeur pour les deux : pas de swap. Au-delà, c'est le conteneur qui s'arrête, pas
+    # l'hôte qui se fige. Pic mesuré, service compris : environ 1 Go avec
+    # OpenCode, 0,3 Go avec Crush. Mode famille : à relever, chaque membre actif a son serveur.
+    mem_limit: "${ARC_CHAT_MEMORY:-2g}"
+    memswap_limit: "${ARC_CHAT_MEMORY:-2g}"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # La clé du fournisseur (OPENROUTER_API_KEY=…), jamais dans .env ni dans le TOML.
     env_file:
       - "${ARC_LLM_ENV_FILE:?ARC_LLM_ENV_FILE manquant dans .env (~/.config/ai-running-coach/llm.env)}"
     environment:
+      # Le dossier personnel de l'hôte : jetons Garmin et configuration y sont montés.
+      HOME: "${ARC_HOME:?ARC_HOME manquant dans .env (le dossier personnel sur l hôte)}"
       ARC_WORKSPACE: "${ARC_WORKSPACE_HOST}"
       TZ: ${TZ:-Europe/Paris}
     working_dir: "${ARC_WORKSPACE_HOST}"
@@ -46,8 +52,6 @@ services:
       # Jetons Garmin (garmin-mcp les rafraîchit) et jeton ntfy ([notifications].ntfy_token_file).
       - "${ARC_HOME}/.garminconnect:${ARC_HOME}/.garminconnect"
       - "${ARC_HOME}/.config/ai-running-coach:${ARC_HOME}/.config/ai-running-coach:ro"
-      # Conversations OpenCode : survivent à la recréation du conteneur.
-      - "chat-opencode:${ARC_HOME}/.local/share/opencode"
     networks: [proxy]
     labels:
       - "traefik.enable=true"
@@ -69,6 +73,3 @@ services:
       - "traefik.http.middlewares.arc-chat-approve-ratelimit.ratelimit.period=1m"
       - "traefik.http.middlewares.arc-chat-approve-ratelimit.ratelimit.burst=5"
       - "traefik.http.services.arc-chat.loadbalancer.server.port=8766"
-
-volumes:
-  chat-opencode:

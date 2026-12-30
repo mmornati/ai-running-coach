@@ -40,6 +40,29 @@ class ChatContainerTests(unittest.TestCase):
             self.assertRegex(_arg(f"CRUSH_SHA256_{arch}"), r"^[0-9a-f]{64}$")
         self.assertIn("sha256sum -c -", DOCKERFILE)
 
+    def test_deux_variantes_un_seul_outil_chacune(self):
+        """Chaque variante n'embarque que son outil ; sans --target, on obtient opencode."""
+        stages = re.split(r"^FROM ", DOCKERFILE, flags=re.M)[1:]
+        by_name = {re.match(r"\S+ AS (\S+)", s).group(1): s for s in stages}
+        self.assertTrue(stages[-1].startswith("socle AS opencode"))
+        for name, other in (("crush", "opencode"), ("opencode", "crush")):
+            self.assertIn(f"COPY --from=binaire-{name} ", by_name[name])
+            self.assertNotIn(f"binaire-{other}", by_name[name])
+            self.assertIn('org.opencontainers.image.revision="$ARC_REVISION"', by_name[name])
+        self.assertIn("COPY --from=garmin /opt /opt", by_name["socle"])
+        self.assertIn('target: "${ARC_CHAT_BACKEND:-opencode}"', COMPOSE)
+
+    def test_dossier_personnel_choisi_au_lancement(self):
+        self.assertIn('HOME: "${ARC_HOME:?', COMPOSE)
+        build = COMPOSE[COMPOSE.index("    build:"):COMPOSE.index("    image:")]
+        self.assertNotIn("ARC_HOME", build)
+        self.assertIn("ARG ARC_HOME=", DOCKERFILE)   # compose existants : HOME fixé à la construction
+
+    def test_memoire_plafonnee_sans_swap(self):
+        limits = re.findall(r'^    (mem_limit|memswap_limit): (\S+)$', COMPOSE, re.M)
+        self.assertEqual([k for k, _ in limits], ["mem_limit", "memswap_limit"])
+        self.assertEqual(limits[0][1], limits[1][1])
+
     def test_sso_obligatoire_sur_le_routeur_principal(self):
         self.assertIn("routers.arc-chat.middlewares=${TRAEFIK_AUTH_MIDDLEWARE:?", COMPOSE)
 
