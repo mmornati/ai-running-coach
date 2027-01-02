@@ -385,6 +385,10 @@ class Policy:
         raw = tool_input.get("path")
         if raw in (None, "", "."):
             return "allow"                       # racine du workspace (ls, glob)
+        # Fichier de `.arc/` ouvert à l'écriture : Crush exige de le relire avant de le remplacer. Comparé
+        # APRÈS résolution : un lien posé à ce nom vers un autre fichier reste refusé.
+        if resolve_workspace_path(self.workspace, str(raw)) in self.arc_files:
+            return "allow"
         return "deny" if self._locate(str(raw)) is None else "allow"
 
     def _fs_write(self, tool_input: dict) -> str:
