@@ -48,6 +48,24 @@ class SyncRunTests(CrushTestCase):
     def test_le_chat_garde_ce_fichier_ferme(self):
         policy = R.Policy.load(REPO, self.ws)
         self.assertEqual(policy.decide("fs.write", {"path": GEAR}), "deny")
+        self.assertEqual(policy.decide("fs.read", {"path": GEAR}), "deny")
+
+    def test_le_fichier_du_materiel_se_relit_avant_d_etre_remplace(self):
+        """Crush refuse d'écraser un fichier existant qu'il n'a pas relu : sans la lecture, l'instantané
+        du matériel reste figé dès le deuxième passage."""
+        (self.ws / ".arc/chat").mkdir(parents=True, exist_ok=True)
+        gear, secret = self.ws / GEAR, self.ws / ".arc/chat/x.json"
+        gear.write_text("[]", encoding="utf-8")
+        secret.write_text("{}", encoding="utf-8")
+        out = self.sync({"tool": "view", "input": {"file_path": str(gear), "limit": 5}},
+                        {"tool": "write", "input": {"file_path": str(gear), "content": "[1]"}}, {"text": "Fini."})
+        self.assertEqual(out["refused"], [])
+        decide = R.sync_policy(self.ws)[1]
+        for path in (".arc/chat/x.json", ".arc/garmin_gear.json", ".arc/coach.db", ".arc", ".env"):
+            self.assertEqual(decide("fs.read", {"path": path}), "deny", path)
+        gear.unlink()
+        gear.symlink_to(secret)
+        self.assertEqual(decide("fs.read", {"path": GEAR}), "deny")
 
     def test_droits_reduits_a_ceux_de_la_sync(self):
         """Permis au chat, refusé ici : personne ne regarde."""
